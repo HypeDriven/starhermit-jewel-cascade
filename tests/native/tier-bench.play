@@ -5,7 +5,7 @@ frames 30
 click =Play
 until 120 Choose a mode
 frames 10
-click =Journey. 40 authored stages with growing mechanics.
+click =Journey. 40 authored stages, then new boards that never run out.
 until 120 stages complete
 frames 10
 click =Stage 1

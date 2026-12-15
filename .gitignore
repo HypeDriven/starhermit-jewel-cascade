@@ -6,3 +6,4 @@ data/
 test-results/
 .tmp-build/
 .starhermit/
+out/

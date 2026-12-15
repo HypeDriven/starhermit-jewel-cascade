@@ -75,6 +75,8 @@ const keyLight = new DirectionalLight("#ffb36b", 2.4);
 keyLight.position.set(6, 10, 4);
 keyLight.shadow.bias = -0.0008;
 keyLight.shadow.normalBias = 0.02;
+// Wider than the sun: the lamps hang close. Sharp on the tile, soft with height.
+const KEY_PENUMBRA_DEG = 12;
 scene.add(keyLight);
 scene.add(keyLight.target);
 const fillLight = new DirectionalLight("#7a6cff", 0.55);
@@ -449,9 +451,18 @@ const bloomMat = new MeshStandardMaterial({ color: "#ffffff", wireframe: true, e
 const prismMat = new MeshStandardMaterial({ color: "#ffffff", wireframe: true, emissive: "#cfe8ff", emissiveIntensity: 0.9, transparent: true, opacity: 0.65 });
 const bloomGeo = new IcosahedronGeometry(0.55, 0);
 const prismGeo = new IcosahedronGeometry(0.6, 1);
+const broochGeo = new OctahedronGeometry(0.34, 0);
+const broochMat = new MeshStandardMaterial({ color: "#ffd25a", roughness: 0.25, metalness: 0.85, emissive: "#7a5200", emissiveIntensity: 0.5 });
+const filmGeo = new TorusGeometry(0.36, 0.06, 6, 16);
+const filmMat = new MeshBasicMaterial({ color: "#ffffff" });
+const cageGeo = new BoxGeometry(0.97, 0.78, 0.97);
+const cageMat = new MeshStandardMaterial({ color: "#2b2b36", wireframe: true, roughness: 0.4, metalness: 0.8 });
+const capGeo = new SphereGeometry(0.2, 10, 8);
+const cageAt = new Map<number, Mesh>();
+
 class JewelView {
   group = new Group();
-  gem: Mesh;
+  gem: Mesh; brooch: Mesh; film: Mesh; mark = 0;
   ringH: Mesh; ringV: Mesh; bloom: Mesh; prismAura: Mesh;
   color = -1; special = -1; idx = -1;
   constructor() {
@@ -464,8 +475,21 @@ class JewelView {
     this.bloom = new Mesh(bloomGeo, bloomMat);
     this.prismAura = new Mesh(prismGeo, prismMat);
     for (const m of [this.ringH, this.ringV, this.bloom, this.prismAura]) { m.visible = false; this.group.add(m); }
+    this.brooch = new Mesh(broochGeo, broochMat);
+    this.brooch.scale.set(1.5, 2.1, 1.5);
+    this.film = new Mesh(filmGeo, filmMat);
+    this.film.rotation.x = PI / 2;
+    this.film.position.y = -0.18;
+    for (const m of [this.brooch, this.film]) { m.visible = false; this.group.add(m); }
   }
-  configure(color: number, special: number): this {
+  /** mark: 1 brooch (bring-down piece), 2 film-marked jewel. */
+  configure(color: number, special: number, mark = 0): this {
+    if (this.mark !== mark) {
+      this.mark = mark;
+      this.brooch.visible = mark === 1;
+      this.gem.visible = mark !== 1;
+      this.film.visible = mark === 2;
+    }
     if (this.color !== color) {
       this.gem.geometry = gemGeos[color] ?? gemGeos[0]!;
       this.gem.material = jewelMats[color] ?? jewelMats[0]!;
@@ -497,6 +521,14 @@ let width = 0, height = 0;
 const viewAt = new Map<number, JewelView>();
 const crateAt = new Map<number, { mesh: Mesh; band: Mesh | null }>();
 const iceAt = new Map<number, Mesh>();
+const glazeAt = new Map<number, Mesh>();
+const clothAt = new Map<number, Mesh>();
+const CLOTH_COLOR = "#4f8fd6";
+const clothGeo = new BoxGeometry(0.9, 0.02, 0.9);
+const clothMats: Record<number, MeshBasicMaterial> = {
+  1: new MeshBasicMaterial({ color: "#4f8fd6" }),
+  2: new MeshBasicMaterial({ color: "#e0b341" }),
+};
 const viewPool: JewelView[] = [];
 let cellMesh: InstancedMesh | null = null;
 let frameMesh: Mesh<MeshStandardMaterial> | null = null;
@@ -507,6 +539,9 @@ const crateMat = new MeshStandardMaterial({ color: CRATE_COLOR, roughness: 0.85,
 const bandGeo = new BoxGeometry(0.96, 0.14, 0.96);
 const bandMat = new MeshStandardMaterial({ color: CRATE_BAND, roughness: 0.5, metalness: 0.4 });
 const iceGeo = new BoxGeometry(0.97, 0.78, 0.97);
+const GLAZE_COLOR = "#ec8be9";
+const glazeGeo = new RingGeometry(0.32, 0.54, 12);
+const glazeMat = new MeshBasicMaterial({ color: GLAZE_COLOR, side: DoubleSide });
 const iceMats: Record<number, MeshStandardMaterial> = {
   1: new MeshStandardMaterial({ color: ICE_COLOR, transparent: true, opacity: 0.42, roughness: 0.15, metalness: 0, depthWrite: false }),
   2: new MeshStandardMaterial({ color: ICE_COLOR, transparent: true, opacity: 0.62, roughness: 0.15, metalness: 0, depthWrite: false }),
@@ -561,6 +596,12 @@ function clearBoard(): void {
   crateAt.clear();
   for (const m of iceAt.values()) boardGroup.remove(m);
   iceAt.clear();
+  for (const m of cageAt.values()) boardGroup.remove(m);
+  cageAt.clear();
+  for (const m of glazeAt.values()) boardGroup.remove(m);
+  glazeAt.clear();
+  for (const m of clothAt.values()) boardGroup.remove(m);
+  clothAt.clear();
   if (cellMesh) { boardGroup.remove(cellMesh); cellMesh.geometry.dispose(); cellMesh = null; }
   if (frameMesh) { boardGroup.remove(frameMesh); frameMesh.geometry.dispose(); frameMesh = null; }
   tweens = [];
@@ -609,7 +650,15 @@ function fitShadow(): void {
   sh.left = -half; sh.right = half; sh.top = half; sh.bottom = -half; sh.near = 0.5; sh.far = half * 2 + 16;
   sh.updateProjectionMatrix();
 }
-function addCrate(i: number, hp: number): void {
+function markOf(j: { d?: number; f?: number }): number { return j.d ? 1 : j.f ? 2 : 0; }
+function addCage(i: number): void {
+  const p = cellPos(i);
+  const mesh = new Mesh(cageGeo, cageMat);
+  mesh.position.set(p.x, JEWEL_Y, p.z);
+  boardGroup.add(mesh);
+  cageAt.set(i, mesh);
+}
+function addCrate(i: number, hp: number, spill?: number): void {
   const p = cellPos(i);
   const mesh = new Mesh(crateGeo, crateMat);
   mesh.position.set(p.x, 0.26, p.z);
@@ -617,6 +666,11 @@ function addCrate(i: number, hp: number): void {
   boardGroup.add(mesh);
   let band: Mesh | null = null;
   if (hp >= 2) { band = new Mesh(bandGeo, bandMat); band.position.set(p.x, 0.26, p.z); boardGroup.add(band); }
+  if (spill !== undefined) {
+    const cap = new Mesh(capGeo, jewelMats[spill] ?? jewelMats[0]!);
+    cap.position.set(0, 0.42, 0);
+    mesh.add(cap);
+  }
   crateAt.set(i, { mesh, band });
 }
 function addIce(i: number, level: number): void {
@@ -625,6 +679,25 @@ function addIce(i: number, level: number): void {
   mesh.position.set(p.x, JEWEL_Y, p.z);
   boardGroup.add(mesh);
   iceAt.set(i, mesh);
+}
+
+function addCloth(i: number, layers: number): Mesh {
+  const p = cellPos(i);
+  const mesh = new Mesh(clothGeo, clothMats[Math.min(2, Math.max(1, layers))]!);
+  mesh.position.set(p.x, 0.012, p.z);
+  boardGroup.add(mesh);
+  clothAt.set(i, mesh);
+  return mesh;
+}
+
+function addGlaze(i: number): Mesh {
+  const p = cellPos(i);
+  const mesh = new Mesh(glazeGeo, glazeMat);
+  mesh.rotation.x = -PI / 2;
+  mesh.position.set(p.x, 0.016, p.z);
+  boardGroup.add(mesh);
+  glazeAt.set(i, mesh);
+  return mesh;
 }
 
 /** (Re)builds the board from a rules state (js/render/scene.js buildBoard). */
@@ -637,10 +710,13 @@ export function buildBoard(st: State): void {
   for (let i = 0; i < st.cells.length; i++) {
     const cell = st.cells[i]!;
     if (!cell.play) continue;
-    if (cell.crate > 0) addCrate(i, cell.crate);
+    if (cell.crate > 0) addCrate(i, cell.crate, cell.spill);
     if (cell.ice > 0 && cell.j) addIce(i, cell.ice);
+    if (cell.cage && cell.j) addCage(i);
+    if (cell.glaze) addGlaze(i);
+    if (cell.cloth) addCloth(i, cell.cloth);
     if (!cell.j || cell.crate) continue;
-    const v = obtainView().configure(cell.j.c, cell.j.s);
+    const v = obtainView().configure(cell.j.c, cell.j.s, markOf(cell.j));
     v.idx = i;
     const p = cellPos(i);
     v.group.position.set(p.x, JEWEL_Y, p.z);
@@ -688,7 +764,7 @@ export function syncToState(st: State): void {
       }
       const p = cellPos(i);
       v.group.position.set(p.x, JEWEL_Y, p.z);
-      v.configure(want.c, want.s);
+      v.configure(want.c, want.s, markOf(want));
       v.group.visible = true;
       v.group.scale.setScalar(1);
       v.group.rotation.set(0, 0, 0);
@@ -702,10 +778,20 @@ export function syncToState(st: State): void {
     if (iced && !ice) addIce(i, cell.ice);
     else if (iced && ice) { ice.material = iceMats[Math.min(2, cell.ice)]!; ice.visible = true; }
     else if (!iced && ice) { boardGroup.remove(ice); iceAt.delete(i); }
+    const cage = cageAt.get(i);
+    if (cell.cage && cell.j && !cage) addCage(i);
+    else if (!(cell.cage && cell.j) && cage) { boardGroup.remove(cage); cageAt.delete(i); }
+    const glaze = glazeAt.get(i);
+    if (cell.glaze && !glaze) addGlaze(i);
+    else if (!cell.glaze && glaze) { boardGroup.remove(glaze); glazeAt.delete(i); }
+    const cloth = clothAt.get(i);
+    if (cell.cloth && !cloth) addCloth(i, cell.cloth);
+    else if (cell.cloth && cloth) { cloth.material = clothMats[Math.min(2, cell.cloth)]!; cloth.visible = true; cloth.scale.setScalar(1); }
+    else if (!cell.cloth && cloth) { boardGroup.remove(cloth); clothAt.delete(i); }
     const c = crateAt.get(i);
     if (c && cell.crate <= 0) { boardGroup.remove(c.mesh); if (c.band) boardGroup.remove(c.band); crateAt.delete(i); }
     else if (c && c.band && cell.crate < 2) { boardGroup.remove(c.band); c.band = null; }
-    else if (!c && cell.play && cell.crate > 0) addCrate(i, cell.crate); // undo brings a broken crate back
+    else if (!c && cell.play && cell.crate > 0) addCrate(i, cell.crate, cell.spill); // undo brings a broken crate back
     else if (c && !c.band && cell.crate >= 2) { const p = cellPos(i); c.band = new Mesh(bandGeo, bandMat); c.band.position.set(p.x, 0.26, p.z); boardGroup.add(c.band); }
     if (c && cell.crate > 0) { c.mesh.scale.setScalar(1); c.mesh.rotation.y = 0; }
   }
@@ -797,6 +883,51 @@ export function playEvents(events: readonly RulesEvent[], next: State, fast: boo
         break;
       }
       case "damage": { slot("burst", SLOT.burst * mult); const c = crateAt.get(e.idx!); if (c) tweenShakeMesh(c.mesh, cur, 200); break; }
+      case "glaze-clear": {
+        slot("burst", SLOT.burst * mult);
+        const mesh = glazeAt.get(e.idx!);
+        if (mesh) tween({ t0: cur, dur: 180 * mult, apply: (t) => mesh.scale.setScalar(1 - 0.95 * t), onDone: () => { mesh.visible = false; } });
+        const p = cellPos(e.idx!);
+        burst(p.x, 0.24, p.z, GLAZE_COLOR, 8, 1.4, cur);
+        break;
+      }
+      case "cloth-lift": {
+        slot("burst", SLOT.burst * mult);
+        const mesh = clothAt.get(e.idx!);
+        const left = e.cloth ?? 0;
+        if (mesh && left > 0) mesh.material = clothMats[Math.min(2, left)]!;
+        else if (mesh) tween({ t0: cur, dur: 200 * mult, apply: (t) => mesh.scale.setScalar(1 - 0.95 * t), onDone: () => { mesh.visible = false; } });
+        const p = cellPos(e.idx!);
+        burst(p.x, 0.12, p.z, CLOTH_COLOR, 8, 1.2, cur);
+        break;
+      }
+      case "cage-free": {
+        slot("burst", SLOT.burst * mult);
+        const mesh = cageAt.get(e.idx!);
+        if (mesh) { cageAt.delete(e.idx!); tween({ t0: cur, dur: 260 * mult, apply: (t) => { mesh.scale.setScalar(1 + 0.4 * t); mesh.position.y = JEWEL_Y + 0.5 * t; }, onDone: () => boardGroup.remove(mesh) }); }
+        const p = cellPos(e.idx!);
+        burst(p.x, JEWEL_Y + 0.2, p.z, "#b8b8c8", 8, 1.4, cur);
+        break;
+      }
+      case "spill": { slot("burst", SLOT.burst * mult); const p = cellPos(e.idx!); burst(p.x, JEWEL_Y, p.z, palette[e.c ?? 0] ?? "#ffffff", 10, 1.6, cur); break; }
+      case "deliver": { slot("burst", SLOT.burst * mult); const p = cellPos(e.idx!); const v = viewAt.get(e.idx!); if (v) { viewAt.delete(e.idx!); animRemove(v, cur + 50, 260 * mult); } burst(p.x, JEWEL_Y, p.z, "#ffd25a", 14, 1.8, cur); break; }
+      case "film": break;
+      case "reel": { slot("burst", SLOT.burst * mult); const p = cellPos(e.idx!); burst(p.x, JEWEL_Y + 0.2, p.z, "#ffffff", 16, 2, cur); break; }
+      case "glaze-spread": {
+        if (reducedMotion) break;
+        slot("glaze", 0.26 * mult);
+        const p = cellPos(e.idx!);
+        const from = cellPos(e.from!);
+        const mesh = addGlaze(e.idx!);
+        mesh.visible = false;
+        tween({ t0: cur, dur: 260 * mult, apply: (t) => {
+          const k = easeOutCubic(t);
+          mesh.visible = true;
+          mesh.position.set(from.x + (p.x - from.x) * k, 0.016, from.z + (p.z - from.z) * k);
+          mesh.scale.setScalar(Math.max(0.1, k));
+        } });
+        break;
+      }
       case "crate-break": {
         slot("burst", SLOT.burst * mult);
         const c = crateAt.get(e.idx!);
@@ -954,7 +1085,7 @@ function animShuffle(cells: number[], t0: number, dur: number, finalState: State
         v.group.rotation.y = 0;
         v.group.scale.setScalar(1);
         const cell = finalState.cells[i];
-        if (cell && cell.j) v.configure(cell.j.c, cell.j.s);
+        if (cell && cell.j) v.configure(cell.j.c, cell.j.s, markOf(cell.j));
       },
     });
   }
@@ -1293,6 +1424,7 @@ export function applyLook(next: Look): void {
   const shadows = next.shadows > 0;
   renderer.shadowMap.enabled = shadows;
   keyLight.castShadow = shadows;
+  keyLight.shadow.penumbra = shadows ? { angle: KEY_PENUMBRA_DEG } : null;
   // The level's map size: at engine.minor ≥ 23 the engine keeps whatever the game sets.
   if (shadows) keyLight.shadow.mapSize = next.shadows;
   scene.environment = next.reflections ? envMap() : null;

@@ -6,7 +6,7 @@ A deterministic match-3 puzzle game set in a jewel workshop suspended in warm
 twilight. Swap adjacent jewels to form lines of three or more, create rays,
 blooms, and prisms, and complete limited-move goals across six modes.
 
-A StarHermit engine script game (engine 1.27.0): one package played natively
+A StarHermit engine script game (engine 1.62.0): one package played natively
 by the StarHermit client and in browsers by the engine's web runtime.
 
 ## Run
@@ -47,8 +47,8 @@ under `~/sh/runtime`.
 ## Modes
 
 Learn (6 interactive lessons), Journey (40 authored stages), Daily (one shared
-UTC seed), Practice (difficulty + shareable seeds + undo), Challenge (8
-constrained boards), Score chase (ranked seeded runs).
+UTC seed), Practice (difficulty + shareable seeds + undo), Challenge (11
+boards, including three glaze puzzles), Score chase (ranked seeded runs).
 
 ## Controls
 

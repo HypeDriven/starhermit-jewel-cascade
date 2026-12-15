@@ -27,6 +27,7 @@
 import * as rules from './engine/rules.js';
 import { fnv1a, hex32 } from './engine/rng.js';
 import { recordRound, evaluateAchievements, masteryXpForRound, masteryLevelForXp, MASTERY_LEVELS } from './engine/achievements.js';
+import { HALL_FITTINGS, fittingsEarned } from './engine/content.js';
 import * as storage from './storage.js';
 
 export const FSM = [
@@ -428,7 +429,13 @@ export class GameSession {
       if (prev === 0) summary.firstClear = true;
       if (results.stars > prev) p.journeyStars[this.content.id] = results.stars;
       const stageNum = this.content.stage || 0;
-      if (stageNum >= p.journeyUnlocked) p.journeyUnlocked = Math.min(40, stageNum + 1);
+      if (stageNum >= p.journeyUnlocked) p.journeyUnlocked = stageNum + 1;
+      if (prev === 0) {
+        // Gem hall: every fifth first clear furnishes the hall with a fitting.
+        const clears = Object.keys(p.journeyStars).length;
+        const had = fittingsEarned(clears - 1);
+        if (fittingsEarned(clears) > had) summary.unlocks.push({ type: 'fitting', id: HALL_FITTINGS[had] });
+      }
     }
     if (this.mode === 'challenge' && results.won) {
       const prev = p.challengesDone[this.content.id] || 0;

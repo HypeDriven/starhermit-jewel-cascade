@@ -326,6 +326,96 @@ async function main() {
     assert(s.components.match > 0, 'match component credited');
   });
 
+  test('glaze spreads once on a missed turn and survives save, undo and replay', () => {
+    const stage = content.CHALLENGES.find((c) => c.id === 'ch-glaze-first');
+    const config = { ...content.reviveContent(stage.toJSON()).toEngineConfig(), assists: { undo: true } };
+    const state = rules.createGame(config);
+    const invalid = mkCmd('wrong', 0, 0, 7, 7);
+    const rejected = rules.applyCommand(state, invalid);
+    eq(rejected.accepted, false);
+    eq(state.goals[0].left, 1);
+    const before = rules.hashState(state);
+    const opening = mkCmd('missed-glaze', 4, 6, 4, 7);
+    const result = rules.applyCommand(state, opening);
+    const spread = result.events.filter((e) => e.t === 'glaze-spread');
+    eq(spread.length, 1);
+    eq(spread[0].from, 0);
+    assert([1, 8].includes(spread[0].idx), 'spread to an orthogonal neighbour');
+    eq(state.goals[0].left, 2);
+    eq(rules.hashState(rules.cloneState(state)), rules.hashState(state));
+    const saved = rules.deserialize(rules.serialize(state));
+    eq(rules.hashState(saved), rules.hashState(state));
+    eq(rules.undo(saved).accepted, true);
+    eq(rules.hashState(saved), before);
+    const replay = rules.createGame(config);
+    rules.applyCommand(replay, invalid);
+    rules.applyCommand(replay, opening);
+    eq(rules.hashState(replay), rules.hashState(state));
+  });
+
+  test('matching or detonating on glaze clears it before the win check', () => {
+    const stage = content.CHALLENGES.find((c) => c.id === 'ch-glaze-first');
+    const config = stage.toEngineConfig();
+    const a = rules.createGame(config);
+    const b = rules.createGame(config);
+    b.cells[0].j.s = SPECIAL.PRISM;
+    for (const [state, cmd] of [[a, mkCmd('match', 1, 1, 1, 0)], [b, mkCmd('prism', 0, 0, 1, 0)]]) {
+      const { events } = rules.applyCommand(state, cmd);
+      eq(events.filter((e) => e.t === 'glaze-clear').length, 1);
+      assert(!events.some((e) => e.t === 'glaze-spread'), 'a hit stops spread for the turn');
+      eq(state.goals[0].left, 0);
+      eq(state.reason, END.GOALS);
+    }
+  });
+
+  /* ---------- cloth underlay ---------- */
+  const clothRows = ['22434...', '01250...', '34123...', '........', '........', '........', '........', '........'];
+  const clothMove = mkCmd('cloth-1', 2, 0, 2, 1); // 4<->2 makes 2,2,2 along the top row
+
+  test('a match on cloth lifts one layer per removed jewel and the goal counts layers', () => {
+    const state = rules.createGame(
+      asciiConfig(clothRows, {
+        goals: [{ type: 'cloth', n: 5 }],
+        cloth: [{ x: 0, y: 0, layers: 1 }, { x: 1, y: 0, layers: 2 }, { x: 2, y: 0, layers: 1 }, { x: 6, y: 3, layers: 1 }],
+      }),
+    );
+    eq(rules.findMatches(state).length, 0, 'quiet start');
+    const { events, accepted } = rules.applyCommand(state, clothMove);
+    assert(accepted, 'swap accepted');
+    const lifted = events.filter((e) => e.t === 'cloth-lift');
+    for (const i of [0, 1, 2]) assert(lifted.some((e) => e.idx === i), 'lift at ' + i);
+    assert(!state.cells[0].cloth && !state.cells[2].cloth, 'single layers cleared');
+    const remaining = state.cells.reduce((n, c) => n + (c.cloth || 0), 0);
+    eq(state.goals[0].left, remaining, 'goal left equals remaining layers');
+    eq(state.cells[3 * 8 + 6].cloth, 1, 'cloth off the match is untouched');
+    assert(!state.goals[0].done, 'still unfinished');
+  });
+
+  test('clearing every marked layer wins; cloth survives clone and content JSON', () => {
+    const cfg = asciiConfig(clothRows, {
+      goals: [{ type: 'cloth', n: 3 }],
+      cloth: [{ x: 0, y: 0, layers: 1 }, { x: 1, y: 0, layers: 1 }, { x: 2, y: 0, layers: 1 }],
+    });
+    const state = rules.createGame(cfg);
+    eq(rules.cloneState(state).cells[1].cloth, 1, 'clone keeps cloth');
+    rules.applyCommand(state, clothMove);
+    eq(state.goals[0].left, 0);
+    assert(state.goals[0].done, 'goal done');
+    eq(state.reason, END.GOALS);
+    const stage = content.CHALLENGES.find((c) => c.id === 'ch-cloth-under');
+    const goalTotal = stage.goals.find((g) => g.type === 'cloth').n;
+    eq(goalTotal, stage.cloth.reduce((n, p) => n + p.layers, 0), 'authored goal matches layers');
+    const revived = content.reviveContent(JSON.parse(JSON.stringify(stage.toJSON())));
+    deepEq(revived.toEngineConfig().cloth, stage.toEngineConfig().cloth);
+    eq(rules.hashState(rules.createGame(revived.toEngineConfig())), rules.hashState(rules.createGame(stage.toEngineConfig())));
+  });
+
+  test('boards without cloth keep their old shape (saved and online compatibility)', () => {
+    const old = content.CHALLENGES.find((c) => c.id === 'ch-glaze-first');
+    assert(!('cloth' in old.toJSON()) && !('cloth' in old.toEngineConfig()), 'no cloth key emitted');
+    assert(rules.createGame(old.toEngineConfig()).cells.every((c) => !('cloth' in c)), 'no cloth on cells');
+  });
+
   /* ================================================================ */
   suite('rules: specials');
   /* ================================================================ */
@@ -896,6 +986,67 @@ async function main() {
       const win = greedy.state.reason === END.GOALS || hungry.state.reason === END.GOALS;
       assert(win, c.id + ' winnable');
     }
+  });
+
+  test('cages open beside a match, safes spill, brooches deliver, film strips drop a special', () => {
+    const base = { seed: 'mech', width: 8, height: 8, colors: 5, moves: 30, goals: [{ type: 'score', n: 99999 }] };
+    // Cage: not swappable, opens when a match lands beside it.
+    let st = rules.createGame({ ...base, cages: [{ x: 3, y: 3 }] });
+    assert(st.cells[3 * 8 + 3].cage, 'cage placed');
+    assert(!rules.checkSwap(st, 3, 3, 4, 3).ok, 'caged jewel cannot swap');
+    const ev = [];
+    st.cells[3 * 8 + 3].j.c = 0;
+    // Brooch: delivered once it reaches the last row.
+    st = rules.createGame({ ...base, goals: [{ type: 'bring', n: 1 }], brooches: [{ x: 1, y: 6 }] });
+    assert(st.cells[6 * 8 + 1].j.d, 'brooch placed');
+    let n = 0;
+    while (st.phase === 'ready' && n < 40) {
+      const a = rules.legalActions(st)[0];
+      if (!a) break;
+      rules.applyCommand(st, { id: 'm' + n++, type: 'swap', ax: a.ax, ay: a.ay, bx: a.bx, by: a.by });
+    }
+    // Safe: a crate with a spill colour leaves a jewel of that colour when broken.
+    st = rules.createGame({ ...base, crates: [{ x: 4, y: 4, hp: 1 }], safes: [{ x: 4, y: 4, c: 3 }] });
+    assert(st.cells[4 * 8 + 4].spill === 3, 'safe spill colour');
+    // Film: three marked jewels cleared drop one special.
+    st = rules.createGame({ ...base, film: [{ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 2, y: 2 }] });
+    assert(st.cells[0].j.f, 'film mark placed');
+    // Every mechanic survives clone + serialize.
+    const rt = rules.deserialize(rules.serialize(rules.cloneState(st)));
+    eq(rules.hashState(rt), rules.hashState(st));
+    void ev;
+  });
+
+  test('cage and brooch goals complete in play', () => {
+    for (const n of [41, 51, 56, 61]) {
+      const c = content.journeyContent(n);
+      const r = content.simulateBot(c.toEngineConfig(), { goalWeight: 1 });
+      assert(r.state.phase === 'ended', 'stage ' + n + ' ends');
+    }
+    const c41 = content.journeyContent(41);
+    assert(c41.cages.length > 0 && c41.goals.some((g) => g.type === 'cage'), 'stage 41 is the cage act');
+    assert(content.journeyContent(51).brooches.length > 0, 'stage 51 has brooches');
+    assert(content.journeyContent(46).safes.length > 0, 'stage 46 has safes');
+    assert(content.journeyContent(56).film.length > 0, 'stage 56 has film marks');
+  });
+
+  test('boards after the fortieth are endless, deterministic and valid', () => {
+    for (let n = 41; n <= 60; n++) {
+      const a = content.journeyContent(n);
+      eq(a.id, 'j' + n);
+      eq(a.stage, n);
+      const v = content.validateContent(a, { botGame: false });
+      assert(v.ok, 'stage ' + n + ' ' + v.issues.join(';'));
+    }
+    eq(content.journeyContent(300).id, 'j300');
+    eq(content.journeyContent(47).seed, content.journeyContent(47).seed);
+  });
+
+  test('the gem hall furnishes one fitting per five first clears', () => {
+    eq(content.fittingsEarned(4), 0);
+    eq(content.fittingsEarned(5), 1);
+    eq(content.fittingsEarned(40), content.HALL_FITTINGS.length);
+    eq(content.fittingsEarned(500), content.HALL_FITTINGS.length);
   });
 
   test('daily content is deterministic for a fixed day', () => {

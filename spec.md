@@ -16,7 +16,7 @@ order before the moves run out, and forge rays, blooms and prisms out of the run
 | Players | 1, with asynchronous ranked comparison |
 | Session | 90 s – 4 min per round; a Journey act is ~20 min |
 | Platforms | The StarHermit client (native) and browsers (the engine's web runtime); desktop and phones, portrait and landscape |
-| Engine | StarHermit engine script game, pinned to engine **1.55.0** (host API 1.55, `engine.minor=55`) |
+| Engine | StarHermit engine script game, pinned to engine **1.62.0** (host API 1.62, `engine.minor=62`) |
 | Rendering | `starhermit:scene` tabletop scene, `starhermit:ui` menus and HUD, with a complete text board as an equal play path |
 | Entry point | `native/main.ts` (`engine.entry`); browsers open the loader `index.html` (`launch`) |
 
@@ -124,13 +124,24 @@ Owner of every rule below: `js/engine/rules.js`.
 ### Board
 
 Flat `state.cells`, `index = y*width + x`, **y = 0 at the top**. A cell is
-`{ play, j: {c, s} | null, ice: 0..2, crate: 0..2 }`; `play:false` is a hole (no jewel, no spawn,
+`{ play, j: {c, s, d?, f?} | null, ice: 0..2, crate: 0..3, glaze?, cloth?, cage?, spill? }`; `play:false` is a hole (no jewel, no spawn,
 no target). Shipped boards are 8×8 or 9×9; the validator accepts 4..12 and 3..7 colours.
 Colours 0..6 are `ruby, amber, topaz, emerald, sapphire, amethyst, opal`; specials are
 `RAY_H, RAY_V, BLOOM, PRISM`. **Ice** (1–2 layers) locks its jewel against swapping *and* gravity;
 each hit strips a layer and the hit reaching 0 also removes the jewel. **Crates** (1–2 HP) hold no
 jewel, never move, are gravity walls, and take splash damage from matches on orthogonally adjacent
-cells and from direct blast hits.
+cells and from direct blast hits. **Glaze** coats the tile while its jewel can still swap and fall. A match or special that hits the tile clears the glaze and stops its growth that turn. Otherwise, once the accepted swap and all cascades finish, glaze spreads to one open orthogonal neighbour across the whole board. Holes, crates and ice stop it. The glaze goal tracks all coated tiles still on the board.
+
+**Cages, safes, brooches and film.** A *caged* jewel (`cage: true`) cannot swap, never matches and is a
+gravity wall; a match on an orthogonal neighbour, or a blast that hits it, opens the cage (`cage-free`,
+goal `cage`) and the jewel plays normally. A *safe* is a crate with `spill: colour`: when its last hit
+lands it leaves a jewel of that colour in its cell (`spill`); safes count toward the `crates` goal.
+A *brooch* (`j.d`) is a jewel-sized piece that never matches, is never cleared and is skipped by prisms
+and shuffles; it falls with gravity and is delivered (`deliver`, goal `bring`) when it rests on the last
+playable row of its column. A *film mark* (`j.f`) rides on a jewel; clearing a marked jewel advances the
+strip (`film`), and the third fills it: a plain jewel chosen from the seeded RNG becomes a ray (odd
+reels) or a prism (even reels) (`reel`). All four are authored through the engine config keys `cages`,
+`safes`, `brooches`, `film` and survive clone, serialization and undo.
 
 ### Legal actions
 
@@ -144,7 +155,7 @@ prism-bearing pair without probing (a prism swap is always legal). A swap produc
 
 `applyCommand` (`rules.js:1034`): validate shape → idempotency ring (last 64 command ids) →
 `checkSwap` → match probe → push undo snapshot → `turn++`, `movesLeft--`, `movesSpent++` →
-swap and `resolveBoard` (or `resolvePrismSwap`) → `refreshScoreGoal` → terminal check → shuffle
+swap and `resolveBoard` (or `resolvePrismSwap`) → settle glaze → `refreshScoreGoal` → terminal check → shuffle
 check → emit `turn`.
 
 `resolveBoard` (`rules.js:827`), bounded at 64 cascade steps, repeats:
@@ -228,10 +239,10 @@ engine can see. The highlight clears after 2600 ms.
 | Mode | Content | Ranked | Undo | Hints | Shape |
 |---|---|---|---|---|---|
 | Learn | 6 lessons | no | no | no | Scripted steps, guided swaps, input filtered |
-| Journey | 40 stages | no | no | yes | Authored curve, 8 acts of 5, mastery trial at each act end |
+| Journey | 40 authored stages, then endless | no | no | yes | Authored curve, 8 acts of 5, mastery trial at each act end; boards after the fortieth follow a repeating schedule |
 | Daily | 1 per UTC day | **yes** | no | yes | 6 colours, 24 moves, seeded from the day key |
 | Practice | 4 difficulties | no | **yes** | yes | Free play, optional custom seed |
-| Challenge | 8 fixed | **yes** | no | mostly | Constrained rules |
+| Challenge | 11 fixed | 8 ranked | no | mostly | Constrained rules and three glaze boards |
 | Score chase | 1 ruleset | **yes** | no | yes | 8×8, 6 colours, 25 moves, score target 5200 |
 
 **Journey curve.** Act 1 (1-5) is pure collect goals on 5–6 colours. Act 2 (6-10) introduces ice,
@@ -244,6 +255,18 @@ goal, level-2 ice and 2-HP crates. Star thresholds (`JOURNEY_STARS`, `content.js
 roughly 40% and 70% of the deterministic bot's best score for that stage — every one of them is
 proven reachable by `tests/run.mjs`.
 
+**Boards after the fortieth.** `journeyContent(n)` returns the authored stage up to 40 and builds
+stage n > 40 deterministically from n. Each act of five turns one mechanic — cages, safes, brooches,
+film strips, then all four — on a schedule that repeats; each lap adds colours and blockers and
+moves. The fifth board of an act is a mastery stage. Every generated board is topped up with moves
+(or re-seeded) until the reference bot can finish it. The Journey screen lists stages up to four past
+the unlocked one.
+
+**Gem hall.** Every fifth first-time Journey clear furnishes the hall with a fitting (oak bench, brass
+lamp, glass case, velvet rug, loupe stand, wall clock, chandelier, golden crest; `fittingsEarned`).
+The Journey screen shows earned and locked fittings and how many stages remain for the next; the results
+screen announces a new one as an unlock. Fittings derive from `journeyStars`, so saves need no migration.
+
 **Daily.** `dayKey` is the UTC ISO date. `h = fnv1a('jc-daily-v1-' + dayKey)` picks the layout
 (`h%4` → none / corners / donut / columns9), two distinct collect colours of 12 each, an optional
 second mechanic (`(h>>>8)%4`: 1 → 6 ice, 2 → 4 crates, else none) and the theme. Stars 3200 / 4800.
@@ -254,7 +277,9 @@ A daily streak is tracked on consecutive UTC days, and `daily.best[dayKey]` keep
 cut board), `ch-hourglass`, `ch-seven-seas` (9×9, 7 colours), `ch-blind` — *Master's Eye*, the
 only content with hints disabled — and `ch-grand` (three goals at once).
 
-**Unlocks.** Journey stages unlock sequentially (`journeyUnlocked = min(40, stage+1)`). Everything
+Three unranked glaze challenges open from Play → Challenge. First Glaze teaches the rule on a fixed opening. Glaze on Both Benches divides the spreading fronts with holes. Kiln Spill combines four glaze tiles with four crates. In First Glaze, swap row 2 column 2 up to clear the board. On a fresh attempt, swap row 7 column 5 down to see glaze spread.
+
+**Unlocks.** Journey stages unlock sequentially (`journeyUnlocked = stage+1`, no cap). Everything
 else is cosmetic and gated on mastery XP: `floor(score/100) + (won ? 10 : 2) + (firstClear ? 15 : 0)`
 per round, across ten levels (0/40/100/180/280/400/560/780/1040/1400) awarding the four locked
 themes (levels 2/4/6/8), two trails (3, 7), two frames (5, 9) and the *Cascade Master* title (10).
@@ -318,10 +343,10 @@ results → { preparing(retry) | mode-select | title }
   and the countdown to the next daily; stage and stars; name, mastery and the cloud status signed
   in), **Invite a friend** (signed in) and **Sign in with StarHermit** (guests).
 - **Mode select**: six cards (two columns on phones), each with its Casual / Ranked badge.
-- **Journey**: 40 stage buttons (current stage outlined in gold, mastery stages ◆, stars), locked
-  ones disabled.
+- **Journey**: stage buttons (40, then up to four past the unlocked stage; current stage outlined in gold,
+  mastery stages ◆, stars), locked ones disabled, and the Gem hall fittings above them.
 - **Setup**: the per-mode picker (lessons with ✓ done; today's Daily with its best; the four practice
-  difficulties and an optional seed field; the eight challenges with stars; score chase's seed field
+  difficulties and an optional seed field; the challenge boards with stars; score chase's seed field
   with Random / Today's seed), then the chosen round's facts (rules, duration, players, assists,
   ranked) and goals; Back / Start.
 - **Game**: the status bar (score, moves or ∞, time on timed rounds, the state line); the objective
@@ -372,7 +397,8 @@ for rays, a warm wireframe icosahedron for blooms, a cool slowly spinning one fo
 
 **Scene.** A walnut table with a brass rim, five seeded hanging lamps, 260 stars, drifting dust,
 14 prop gems; ACES filmic tone mapping (exposure 1.05); a warm key directional light (shadow fitted
-round the board), a cool fill, hemisphere and ambient terms (light intensities are three.js r161's (minor 23+),
+round the board, contact-hardening at a 12° disc so a jewel's shadow is sharp on the tile and softer
+with height), a cool fill, hemisphere and ambient terms (light intensities are three.js r161's (minor 23+),
 the engine's convention; the ambient is trimmed with image-based lighting on); reflections from
 `PMREMGenerator.fromScene(new RoomEnvironment(renderer))`; procedural canvas textures (walnut grain,
 bevelled tiles, brushed brass) at the budget's size.
@@ -642,9 +668,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.62.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.62.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -655,3 +681,11 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
 On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+
+API minor 57 enables the engine’s Auto and Custom graphics modes, improved Auto resolution during hitches and WebGPU timing when supported. StarHermit Options owns the performance-data setting. The engine also stabilizes its slow-device start-up benchmark and defers translation of reduced lit shader variants until a frame uses them.
+
+The key light uses contact-hardening shadows (`shadow.penumbra`, angle 12°). The shadow stays sharp where a jewel meets its tile and softens with height. The graphics level caps the penumbra sample count. Spot-cascade sharing, lens flare, near-field depth of field, rain scatter and a sky-atmosphere override are not used: the workshop is an interior tabletop, and the board stays in focus.
+
+Open selects use the engine's type-ahead. The journey stays a stage grid, not a search list. There is no right-click command menu, and the game loads no glTF models.
+
+Memory limits stay unset. At minor 62 the runtime derives the gpu, mesh, image, heap and instance budgets from the device and the graphics level in play. A player's level above what the device supports does not raise those budgets. The board is a few dozen instances, under the standing ceiling, so `engine.limits.instances` and the larger 1.61 ceilings are not raised. Texture fitting stays on: file images drop top mip levels to the level's cap. Procedural workshop textures are canvas textures, which the engine does not fit, and they are already sized to the level (at most 1024). `levelSettings()` and `budgets()` are settled before the module runs.

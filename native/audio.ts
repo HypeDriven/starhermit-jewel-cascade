@@ -108,10 +108,12 @@ async function renderTone(freq: number, dur: number, gain: number, freqEnd = 0):
   return createClip(await off.startRendering());
 }
 let tickFall: AudioClip | null = null, tickSpawn: AudioClip | null = null, thud: AudioClip | null = null;
+let glazeClear: AudioClip | null = null, glazeSpread: AudioClip | null = null;
 async function loadVoices(): Promise<void> {
   try {
-    [tickFall, tickSpawn, thud] = await Promise.all([
+    [tickFall, tickSpawn, thud, glazeClear, glazeSpread] = await Promise.all([
       renderTone(880, 0.03, 0.028 * 2), renderTone(1050, 0.03, 0.028 * 2), renderTone(190, 0.1, 0.18 * 1.6, 90),
+      renderTone(310, 0.14, 0.12, 710), renderTone(240, 0.22, 0.10, 110),
     ]);
   } catch (e) { console.warn(`audio: ${String(e)}`); }
 }
@@ -151,6 +153,14 @@ function soundLose(): void { playFile("level-fail"); caption("[soft descending t
 /** A deterministic rules event stream as sounds (js/audio.js handleRulesEvents). */
 export function rulesEvents(events: readonly RulesEvent[]): void {
   if (events.some((e) => e.t === "match" && (e.cascade || 1) >= 2)) playFile("cascade");
+  if (events.some((e) => e.t === "glaze-clear")) {
+    if (glazeClear && audible()) { try { playClip(glazeClear, { bus: "effects" }); } catch { /* limit */ } }
+    caption("[glaze clears]");
+  }
+  if (events.some((e) => e.t === "cloth-lift")) {
+    if (glazeClear && audible()) { try { playClip(glazeClear, { bus: "effects" }); } catch { /* limit */ } }
+    caption("[cloth lifts]");
+  }
   for (const e of events) {
     switch (e.t) {
       case "swap": playFile("gem-swap"); break;
@@ -161,6 +171,13 @@ export function rulesEvents(events: readonly RulesEvent[]): void {
       case "crack": playFile("ice-crack"); caption("[ice crack]"); break;
       case "damage": if (thud && audible()) { try { playClip(thud, { bus: "effects" }); } catch { /* limit */ } } break;
       case "crate-break": playFile("crate-break"); caption("[crate breaks]"); break;
+      case "cage-free": playFile("ice-crack"); caption("[ice crack]"); break;
+      case "deliver": playFile("goal-complete"); caption("[sparkle]"); break;
+      case "reel": playFile("special-forge"); caption("[sparkle]"); break;
+      case "glaze-spread":
+        if (glazeSpread && audible()) { try { playClip(glazeSpread, { bus: "effects" }); } catch { /* limit */ } }
+        caption("[glaze spreads]");
+        break;
       case "fall": softTick(false); break;
       case "spawn": softTick(true); break;
       case "shuffle": playFile("board-shuffle"); caption("[swirl]"); break;

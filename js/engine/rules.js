@@ -9,7 +9,7 @@
  * Board model
  * -----------
  * Flat array of cells, index = y * width + x, y = 0 at the TOP.
- * Cell: { play, j, ice, crate }
+ * Cell: { play, j, ice, crate, glaze?, cloth? }
  *   play  — false for holes (no jewel, no spawn, not a target)
  *   j     — null or { c: colorIndex, s: SPECIAL.* }
  *   ice   — 0..2; ice>0 locks the jewel (cannot swap). A match or blast hit
@@ -17,6 +17,8 @@
  *           the hit leaves ice at 0.
  *   crate — 0..2 hit points. Crates hold no jewel, never move, and are
  *           damaged by matches/blasts on orthogonally adjacent cells.
+ *   glaze — coating on a tile. Direct hits clear it; otherwise it spreads
+ *           to one open neighbour after an accepted swap.
  *
  * Moves
  * -----
@@ -87,10 +89,13 @@ export const SCORE = {
   CRATE_HIT: 40,
   CRATE_BREAK: 100,
   ICE_BREAK: 60, // per layer removed
+  GLAZE_CLEAR: 60,
+  CLOTH_LIFT: 40,
   GOAL_DONE: 300,
   LEFTOVER_MOVE: 120,
 };
 
+const FILM_LEN = 3; // marked jewels per strip
 const MAX_CASCADE_STEPS = 64; // safety bound; never reached in valid play
 const MAX_SPAWN_ATTEMPTS = 200;
 const MAX_SHUFFLE_ATTEMPTS = 120;
@@ -121,9 +126,13 @@ export function cloneState(state) {
     ...state,
     cells: state.cells.map((c) => ({
       play: c.play,
-      j: c.j ? { c: c.j.c, s: c.j.s } : null,
+      j: c.j ? { c: c.j.c, s: c.j.s, ...(c.j.d ? { d: 1 } : {}), ...(c.j.f ? { f: 1 } : {}) } : null,
       ice: c.ice,
       crate: c.crate,
+      ...(c.glaze ? { glaze: true } : {}),
+      ...(c.cloth ? { cloth: c.cloth } : {}),
+      ...(c.cage ? { cage: true } : {}),
+      ...(c.spill !== undefined ? { spill: c.spill } : {}),
     })),
     components: { ...state.components },
     goals: state.goals.map((g) => ({ ...g })),
@@ -288,10 +297,11 @@ export function parseAscii(rows) {
  * config: {
  *   contentId, contentVersion, seed (uint32 or string),
  *   width, height, colors (3..7), moves,
- *   goals: [{type:'collect',color,n}|{type:'crates',n}|{type:'ice',n}|{type:'score',n}],
+ *   goals: [{type:'collect',color,n}|{type:'crates',n}|{type:'ice',n}|{type:'glaze',n}|{type:'score',n}],
  *   layout?: ascii rows (string[]) OR play array,
  *   fixed?: flat array of color indexes or null,
- *   crates?: [{x,y,hp}], ice?: [{x,y,level}],
+ *   crates?: [{x,y,hp}], ice?: [{x,y,level}], glaze?: [{x,y}], cloth?: [{x,y,layers 1..2}],
+ *   (goal {type:'cloth',n} counts total cloth layers)
  *   assists?: {undo?:bool, hints?:bool}, ranked?: bool,
  *   timeLimitMs?: number|null (meta; enforced by session via tick/forceEnd)
  * }
@@ -382,6 +392,39 @@ function buildStateSkeleton(config, width, height, play, colorsBoard, crates, ic
     const i = idx({ width }, ic.x, ic.y);
     if (cells[i] && cells[i].j) cells[i].ice = ic.level;
   }
+  for (const { x, y } of config.glaze || []) {
+    if (!inBounds({ width, height }, x, y)) continue;
+    const cell = cells[idx({ width }, x, y)];
+    if (cell.j && !cell.ice && !cell.crate) cell.glaze = true;
+  }
+  // Cloth is an underlay: it stays on its square while jewels fall through, and
+  // a jewel removed there (match or blast) lifts one layer. Layers are 1..2.
+  for (const { x, y, layers } of config.cloth || []) {
+    if (!inBounds({ width, height }, x, y)) continue;
+    const cell = cells[idx({ width }, x, y)];
+    if (cell.play && !cell.crate) cell.cloth = Math.min(2, Math.max(1, layers | 0 || 1));
+  }
+  // Brooches fall to the bottom; film marks ride on a jewel; cages hold one.
+  for (const { x, y } of config.brooches || []) {
+    if (!inBounds({ width, height }, x, y)) continue;
+    const cell = cells[idx({ width }, x, y)];
+    if (cell.play && !cell.crate) cell.j = { c: 0, s: SPECIAL.NONE, d: 1 };
+  }
+  for (const { x, y } of config.cages || []) {
+    if (!inBounds({ width, height }, x, y)) continue;
+    const cell = cells[idx({ width }, x, y)];
+    if (cell.j && !cell.j.d && !cell.ice && !cell.crate) cell.cage = true;
+  }
+  for (const { x, y } of config.film || []) {
+    if (!inBounds({ width, height }, x, y)) continue;
+    const cell = cells[idx({ width }, x, y)];
+    if (cell.j && !cell.j.d && !cell.cage) cell.j.f = 1;
+  }
+  for (const { x, y, c } of config.safes || []) {
+    if (!inBounds({ width, height }, x, y)) continue;
+    const cell = cells[idx({ width }, x, y)];
+    if (cell.crate) cell.spill = c | 0;
+  }
   return {
     version: RULES_VERSION,
     contentId: config.contentId || 'ad-hoc',
@@ -427,7 +470,7 @@ export function findMatches(state) {
   const groups = [];
   const colorAt = (i) => {
     const cell = cells[i];
-    return cell.play && cell.j && !cell.crate ? cell.j.c : -1;
+    return cell.play && cell.j && !cell.crate && !cell.cage && !cell.j.d ? cell.j.c : -1;
   };
   for (let y = 0; y < height; y++) {
     let x = 0;
@@ -481,7 +524,7 @@ function hasAnyMatch(state) {
 
 function swappable(state, i) {
   const cell = state.cells[i];
-  return !!(cell && cell.play && cell.j && !cell.crate && cell.ice === 0);
+  return !!(cell && cell.play && cell.j && !cell.crate && cell.ice === 0 && !cell.cage);
 }
 
 /**
@@ -502,7 +545,7 @@ export function checkSwap(state, ax, ay, bx, by) {
   const cb = state.cells[b];
   if (ca.crate || cb.crate) return { ok: false, reason: INVALID.CRATE };
   if (!ca.play || !cb.play || !ca.j || !cb.j) return { ok: false, reason: INVALID.NO_JEWEL };
-  if (ca.ice > 0 || cb.ice > 0) return { ok: false, reason: INVALID.ICE_LOCKED };
+  if (ca.ice > 0 || cb.ice > 0 || ca.cage || cb.cage) return { ok: false, reason: INVALID.ICE_LOCKED };
   return { ok: true, a, b };
 }
 
@@ -540,7 +583,7 @@ export function legalActions(state) {
           actions.push({ ax: x, ay: y, bx: nx, by: ny, prism: true });
           continue;
         }
-        if (ja.c === jb.c) continue; // swapping identical colors can never match
+        if (ja.c === jb.c && !ja.d && !jb.d) continue; // swapping identical colors can never match
         swapJewels(state, a, b);
         const ok = hasAnyMatch(state);
         swapJewels(state, a, b);
@@ -630,22 +673,61 @@ function commitRng(state, r) {
   state.rng = r.getState();
 }
 
+function clearGlaze(state, i, events) {
+  const cell = state.cells[i];
+  if (!cell.glaze) return;
+  delete cell.glaze;
+  addScore(state, 'blocker', SCORE.GLAZE_CLEAR);
+  events.push({ t: 'glaze-clear', idx: i });
+}
+
+function liftCloth(state, i, events) {
+  const cell = state.cells[i];
+  if (!(cell.cloth > 0)) return;
+  cell.cloth -= 1;
+  if (cell.cloth === 0) delete cell.cloth;
+  addScore(state, 'blocker', SCORE.CLOTH_LIFT);
+  events.push({ t: 'cloth-lift', idx: i, cloth: cell.cloth || 0 });
+  goalProgress(state, 'cloth', null, 1, events);
+}
+
+/** Open a cage: the jewel inside plays normally from now on. */
+function freeCage(state, i, events) {
+  const cell = state.cells[i];
+  if (!cell.cage) return;
+  delete cell.cage;
+  addScore(state, 'blocker', SCORE.CRATE_HIT);
+  events.push({ t: 'cage-free', idx: i });
+  goalProgress(state, 'cage', null, 1, events);
+}
+
 /** Apply one hit (match or blast) to a cell. Returns 'removed'|'iced'|'crate'|null. */
 function hitCell(state, i, events, cause, removedSet) {
   const cell = state.cells[i];
   if (!cell.play) return null;
+  clearGlaze(state, i, events);
   if (cell.crate > 0) {
     cell.crate -= 1;
     addScore(state, 'blocker', SCORE.CRATE_HIT);
     events.push({ t: 'damage', idx: i, hp: cell.crate });
     if (cell.crate === 0) {
       events.push({ t: 'crate-break', idx: i });
+      if (cell.spill !== undefined) {
+        cell.j = { c: cell.spill, s: SPECIAL.NONE };
+        events.push({ t: 'spill', idx: i, c: cell.spill });
+        delete cell.spill;
+      }
       addScore(state, 'blocker', SCORE.CRATE_BREAK);
       goalProgress(state, 'crates', null, 1, events);
     }
     return 'crate';
   }
   if (!cell.j) return null;
+  if (cell.j.d) return null; // a brooch is only carried, never cleared
+  if (cell.cage) {
+    freeCage(state, i, events);
+    return 'caged';
+  }
   if (cell.ice > 0) {
     cell.ice -= 1;
     addScore(state, 'blocker', SCORE.ICE_BREAK);
@@ -656,6 +738,7 @@ function hitCell(state, i, events, cause, removedSet) {
   }
   if (removedSet.has(i)) return null;
   removedSet.add(i);
+  liftCloth(state, i, events);
   return 'removed';
 }
 
@@ -711,6 +794,9 @@ function applyRemovals(state, removedSet, events, cause, cascadeIndex, creations
         if (cell.play && cell.crate > 0 && !damaged.has(ni)) {
           damaged.add(ni);
           hitCell(state, ni, events, 'splash', new Set());
+        } else if (cell.play && cell.cage && !damaged.has(ni)) {
+          damaged.add(ni);
+          freeCage(state, ni, events);
         }
       }
     }
@@ -732,7 +818,7 @@ function applyRemovals(state, removedSet, events, cause, cascadeIndex, creations
       targets = [];
       const color = cell.j.c;
       for (let k = 0; k < state.cells.length; k++) {
-        if (state.cells[k].j && state.cells[k].j.c === color && k !== i) targets.push(k);
+        if (state.cells[k].j && !state.cells[k].j.d && state.cells[k].j.c === color && k !== i) targets.push(k);
       }
     } else {
       targets = specialTargets(state, i, s);
@@ -762,6 +848,7 @@ function applyRemovals(state, removedSet, events, cause, cascadeIndex, creations
     if (creations && creations.has(i)) continue;
     const cell = state.cells[i];
     if (cell.j) {
+      if (cell.j.f) loadFilm(state, events);
       if (cause === 'match' && !effectSet.has(i)) {
         addScore(state, 'match', SCORE.PER_JEWEL);
         goalProgress(state, 'collect', cell.j.c, 1, events);
@@ -770,6 +857,35 @@ function applyRemovals(state, removedSet, events, cause, cascadeIndex, creations
       cell.j = null;
     }
   }
+}
+
+/** A marked jewel was cleared: advance the strip; a full strip drops a special. */
+function loadFilm(state, events) {
+  state.film = (state.film || 0) + 1;
+  events.push({ t: 'film', n: state.film % FILM_LEN, full: state.film >= FILM_LEN });
+  if (state.film < FILM_LEN) return;
+  state.film = 0;
+  state.reels = (state.reels || 0) + 1;
+  state.pendingReel = true;
+}
+
+/** Place the reel's special on a random plain jewel (after the clear). */
+function dropReel(state, events) {
+  if (!state.pendingReel) return;
+  delete state.pendingReel;
+  const open = [];
+  for (let i = 0; i < state.cells.length; i++) {
+    const c = state.cells[i];
+    if (c.play && c.j && !c.j.d && !c.crate && !c.cage && c.ice === 0 && c.j.s === SPECIAL.NONE) open.push(i);
+  }
+  if (!open.length) return;
+  const r = rng(state);
+  const i = open[r.int(open.length)];
+  const s = state.reels % 2 === 0 ? SPECIAL.PRISM : r.int(2) ? SPECIAL.RAY_V : SPECIAL.RAY_H;
+  commitRng(state, r);
+  state.cells[i].j.s = s;
+  state.stats.made[s === SPECIAL.PRISM ? 'prism' : 'ray']++;
+  events.push({ t: 'reel', idx: i, c: state.cells[i].j.c, s });
 }
 
 /**
@@ -864,6 +980,7 @@ function resolveBoard(state, events, swapIdxs) {
       }
     }
     applyGravityAndSpawn(state, events);
+    dropReel(state, events);
   }
 }
 
@@ -873,7 +990,7 @@ function applyGravityAndSpawn(state, events) {
   const r = rng(state);
   // A cell is a gravity wall when it is a hole, a crate, or holds an
   // ice-locked jewel (locked jewels never move until their ice breaks).
-  const isWall = (c) => !c.play || c.crate > 0 || (c.j && c.ice > 0);
+  const isWall = (c) => !c.play || c.crate > 0 || (c.j && (c.ice > 0 || c.cage));
   for (let x = 0; x < width; x++) {
     let y = height - 1;
     while (y >= 0) {
@@ -907,6 +1024,26 @@ function applyGravityAndSpawn(state, events) {
     }
   }
   commitRng(state, r);
+  if (deliverBrooches(state, events)) applyGravityAndSpawn(state, events);
+}
+
+/** A brooch that rests on the last playable row of its column is delivered. */
+function deliverBrooches(state, events) {
+  const { width, height, cells } = state;
+  let any = false;
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    if (!c.j || !c.j.d) continue;
+    const x = i % width;
+    const y = Math.floor(i / width);
+    if (y + 1 < height && cells[i + width].play) continue;
+    c.j = null;
+    any = true;
+    addScore(state, 'blocker', SCORE.CRATE_BREAK);
+    events.push({ t: 'deliver', idx: i });
+    goalProgress(state, 'bring', null, 1, events);
+  }
+  return any;
 }
 
 /** Prism involved swap: always legal, always spends the move. */
@@ -947,6 +1084,10 @@ function resolvePrismSwap(state, events, a, b) {
   state.stats.detonated++;
   addScore(state, 'special', SCORE.DETONATE);
   const removedSet = new Set([prismIdx, otherIdx]);
+  clearGlaze(state, prismIdx, events);
+  clearGlaze(state, otherIdx, events);
+  liftCloth(state, prismIdx, events);
+  liftCloth(state, otherIdx, events);
   events.push({ t: 'remove', idx: prismIdx, c: prism.c, s: SPECIAL.PRISM, cause: 'prism', cascade: 0 });
   events.push({ t: 'remove', idx: otherIdx, c: other.c, s: other.s, cause: 'prism', cascade: 0 });
   goalProgress(state, 'collect', other.c, 1, events);
@@ -969,6 +1110,42 @@ function allGoalsDone(state) {
   return state.goals.every((g) => g.done);
 }
 
+function settleGlaze(state, events) {
+  const coated = [];
+  for (let i = 0; i < state.cells.length; i++) {
+    if (state.cells[i].glaze) coated.push(i);
+  }
+  if (coated.length && !events.some((e) => e.t === 'glaze-clear')) {
+    const frontier = new Map();
+    for (const source of coated) {
+      const { x, y } = xy(state, source);
+      for (const [nx, ny] of [[x, y - 1], [x + 1, y], [x, y + 1], [x - 1, y]]) {
+        if (!inBounds(state, nx, ny)) continue;
+        const target = idx(state, nx, ny);
+        const cell = state.cells[target];
+        if (cell.play && cell.j && !cell.glaze && !cell.ice && !cell.crate && !frontier.has(target)) {
+          frontier.set(target, source);
+        }
+      }
+    }
+    if (frontier.size) {
+      const choices = [...frontier];
+      const [target, source] = choices[fnv1a(state.seed + '-glaze-' + state.turn) % choices.length];
+      state.cells[target].glaze = true;
+      coated.push(target);
+      events.push({ t: 'glaze-spread', idx: target, from: source });
+    }
+  }
+  for (let i = 0; i < state.goals.length; i++) {
+    const goal = state.goals[i];
+    if (goal.type !== 'glaze' || goal.left === coated.length) continue;
+    goal.left = coated.length;
+    goal.done = goal.left === 0;
+    if (goal.done) addScore(state, 'goal', SCORE.GOAL_DONE);
+    events.push({ t: 'goal', i, left: goal.left, done: goal.done });
+  }
+}
+
 function endGame(state, events, reason) {
   state.phase = 'ended';
   state.reason = reason;
@@ -986,7 +1163,7 @@ function shuffleBoard(state, events) {
   const movable = [];
   for (let i = 0; i < state.cells.length; i++) {
     const cell = state.cells[i];
-    if (cell.play && cell.j && !cell.crate && cell.ice === 0) movable.push(i);
+    if (cell.play && cell.j && !cell.crate && cell.ice === 0 && !cell.cage && !cell.j.d) movable.push(i);
   }
   if (movable.length < 3) return; // nothing meaningful to shuffle
   const r = rng(state);
@@ -1091,6 +1268,9 @@ export function applyCommand(state, cmd) {
     resolveBoard(state, events, { a, b });
   }
 
+  if (state.goals.some((g) => g.type === 'glaze') || state.cells.some((cell) => cell.glaze)) {
+    settleGlaze(state, events);
+  }
   refreshScoreGoal(state, events);
   if (allGoalsDone(state)) {
     endGame(state, events, END.GOALS);
@@ -1147,6 +1327,8 @@ export function suggestMove(state) {
   if (actions.length === 0) return null;
   let best = null;
   let bestKey = null;
+  const glaze = state.goals.findIndex((g) => g.type === 'glaze' && !g.done);
+  const cloth = state.goals.findIndex((g) => g.type === 'cloth' && !g.done);
   for (const act of actions) {
     const probe = cloneState(state);
     probe.assists.undo = false;
@@ -1161,6 +1343,8 @@ export function suggestMove(state) {
     });
     const gain = res.accepted ? probe.score - before : -1;
     const key = [
+      glaze >= 0 ? -probe.goals[glaze].left : 0,
+      cloth >= 0 ? -probe.goals[cloth].left : 0,
       gain,
       probe.stats.cascadesMax,
       -act.ay,

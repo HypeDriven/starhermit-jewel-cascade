@@ -4,7 +4,7 @@
  * Every playable round is described by a plain, serializable content
  * descriptor (spec §2 "Difficulty and content generation"):
  *   identifier, content version, seed, initial state (layout/fixed cells,
- *   crates/ice placement), goals, allowed mechanics, par values, tutorial
+ *   crate/ice/glaze placement), goals, allowed mechanics, par values, tutorial
  *   flags, presentation theme.
  *
  * Descriptors carry two methods (toEngineConfig / toJSON) and are otherwise
@@ -50,6 +50,12 @@ export function makeContent(d) {
     layout: d.layout ? d.layout.slice() : null,
     crates: (d.crates || []).map((k) => ({ ...k })), // [{x,y,hp}]
     ice: (d.ice || []).map((k) => ({ ...k })), // [{x,y,level}]
+    glaze: (d.glaze || []).map((p) => ({ ...p })), // [{x,y}]
+    cloth: (d.cloth || []).map((p) => ({ ...p })), // [{x,y,layers}]
+    cages: (d.cages || []).map((q) => ({ ...q })), // [{x,y}] caged gems
+    safes: (d.safes || []).map((q) => ({ ...q })), // [{x,y,c}] crate spills colour c when broken
+    brooches: (d.brooches || []).map((q) => ({ ...q })), // [{x,y}] bring-down pieces
+    film: (d.film || []).map((q) => ({ ...q })), // [{x,y}] marked jewels
     mechanics: d.mechanics ? d.mechanics.slice() : ['swap'],
     par: d.par || { moves: d.moves, score: d.stars ? d.stars.s2 : 0 },
     stars: d.stars ? { ...d.stars } : null, // {s2, s3}; 1 star = completion
@@ -77,6 +83,12 @@ export function makeContent(d) {
       layout: c.layout ? c.layout.slice() : null,
       crates: c.crates.map((k) => ({ ...k })),
       ice: c.ice.map((k) => ({ ...k })),
+      ...(c.glaze.length ? { glaze: c.glaze.map((p) => ({ ...p })) } : {}),
+      ...(c.cloth.length ? { cloth: c.cloth.map((p) => ({ ...p })) } : {}),
+      ...(c.cages.length ? { cages: c.cages.map((p) => ({ ...p })) } : {}),
+      ...(c.safes.length ? { safes: c.safes.map((p) => ({ ...p })) } : {}),
+      ...(c.brooches.length ? { brooches: c.brooches.map((p) => ({ ...p })) } : {}),
+      ...(c.film.length ? { film: c.film.map((p) => ({ ...p })) } : {}),
       assists: { ...c.assists },
       ranked: c.ranked,
       timeLimitMs: c.timeLimitSec ? c.timeLimitSec * 1000 : null,
@@ -99,6 +111,12 @@ export function makeContent(d) {
       layout: c.layout ? c.layout.slice() : null,
       crates: c.crates.map((k) => ({ ...k })),
       ice: c.ice.map((k) => ({ ...k })),
+      ...(c.glaze.length ? { glaze: c.glaze.map((p) => ({ ...p })) } : {}),
+      ...(c.cloth.length ? { cloth: c.cloth.map((p) => ({ ...p })) } : {}),
+      ...(c.cages.length ? { cages: c.cages.map((p) => ({ ...p })) } : {}),
+      ...(c.safes.length ? { safes: c.safes.map((p) => ({ ...p })) } : {}),
+      ...(c.brooches.length ? { brooches: c.brooches.map((p) => ({ ...p })) } : {}),
+      ...(c.film.length ? { film: c.film.map((p) => ({ ...p })) } : {}),
       mechanics: c.mechanics.slice(),
       par: { ...c.par },
       stars: c.stars ? { ...c.stars } : null,
@@ -604,6 +622,7 @@ function goalsFromShorthand(list) {
     if (g[0] === 'ice') return { type: 'ice', n: g[1] };
     if (g[0] === 'crates') return { type: 'crates', n: g[1] };
     if (g[0] === 'score') return { type: 'score', n: g[1] };
+    if (g[0] === 'cage' || g[0] === 'bring') return { type: g[0], n: g[1] };
     return { type: 'collect', color: g[0], n: g[1] };
   });
 }
@@ -650,6 +669,127 @@ export const JOURNEY = J.map((s) => {
     mastery: !!s.mastery,
   });
 });
+
+/* ------------------------------------------------------------------ *
+ *  Boards after the fortieth — a repeating schedule, endless
+ * ------------------------------------------------------------------ *
+ * Each act of five boards turns one mechanic: cages, safes, brooches,
+ * film strips, then all four together. Difficulty creeps up with every lap
+ * of the schedule. Deterministic in the stage number.
+ */
+export const JOURNEY_AUTHORED = JOURNEY.length;
+const ENDLESS_ACTS = [
+  { id: 'cages', name: 'Caged Stock', desc: 'Jewels sit in cages. Match beside a cage to open it.' },
+  { id: 'safes', name: 'Gem Safes', desc: 'A safe takes several hits beside it, then spills a jewel.' },
+  { id: 'brooches', name: 'Brooch Run', desc: 'Bring each brooch down to the bottom row.' },
+  { id: 'film', name: 'Film Reels', desc: 'Clear marked jewels to load a strip and earn a free special.' },
+  { id: 'mixed', name: 'Grand Assignment', desc: 'Cages, safes, brooches and film on one bench.' },
+];
+const endlessCache = new Map();
+/** Boards after the fortieth, with moves topped up until the reference bot can finish them. */
+export function journeyContent(n) {
+  if (n <= JOURNEY_AUTHORED) return JOURNEY[n - 1];
+  if (endlessCache.has(n)) return endlessCache.get(n);
+  let c = null;
+  for (let variant = 0; variant < 6 && !c; variant++) {
+    for (let extra = 0; extra < (variant === 5 ? 36 : 12); extra += 3) {
+      const t = buildEndless(n, extra, variant);
+      const cfg = t.toEngineConfig();
+      if ([1, 0].some((w) => simulateBot(cfg, { goalWeight: w }).state.reason === rules.END.GOALS)) {
+        c = t;
+        break;
+      }
+      if (variant === 5 && extra >= 33) c = t;
+    }
+  }
+  endlessCache.set(n, c);
+  return c;
+}
+
+function buildEndless(n, extraMoves, variant) {
+  const k = n - JOURNEY_AUTHORED - 1;
+  const act = ENDLESS_ACTS[Math.floor(k / 5) % ENDLESS_ACTS.length];
+  const lap = Math.floor(k / 25);
+  const step = k % 5;
+  const level = lap * 5 + step; // 0.. creeping difficulty
+  const big = (k % 3) === 2;
+  const width = big ? 9 : 8;
+  const height = width;
+  const layouts = [null, 'corners8', 'donut8', 'hourglass8', null];
+  const layout = big ? (step === 4 ? 'ring9' : step === 2 ? 'columns9' : null) : layouts[step];
+  const seed = 'journey-' + n + (variant ? '-v' + variant : '');
+  const colors = Math.min(7, 5 + Math.floor((level + 1) / 3));
+  const moves = 27 + Math.min(6, Math.floor(level / 2)) + extraMoves;
+  const mix = act.id === 'mixed';
+  const want = (id) => act.id === id || mix;
+  const taken = new Set();
+  const place = (tag, count) => {
+    const cells = spreadCells(seed + '-' + tag, count, width, height, layout, taken);
+    for (const q of cells) taken.add(q.x + ',' + q.y);
+    return cells;
+  };
+  const rr = new Rng(fnv1a(seed + '-pick'));
+  const crateCells = want('safes') ? place('safes', mix ? 2 : 3 + Math.min(3, lap)) : [];
+  const safes = crateCells.map((q) => ({ ...q, hp: 2 + (lap > 0 ? 1 : 0), c: rr.int(colors) }));
+  const cages = want('cages') ? place('cages', mix ? 3 : 4 + Math.min(4, lap + step)) : [];
+  const broochCells = want('brooches') ? spreadCells(seed + '-brooches', mix ? 2 : 2 + Math.min(2, lap), width, height, layout, taken).map((q) => ({ x: q.x, y: Math.max(1, Math.min(2, q.y)) })) : [];
+  const brooches = [];
+  for (const q of broochCells) if (!taken.has(q.x + ',' + q.y)) { taken.add(q.x + ',' + q.y); brooches.push(q); }
+  const film = want('film') ? place('film', mix ? 6 : 6 + step) : [];
+  const goals = [];
+  if (cages.length) goals.push({ type: 'cage', n: cages.length });
+  if (safes.length) goals.push({ type: 'crates', n: safes.length });
+  if (brooches.length) goals.push({ type: 'bring', n: brooches.length });
+  if (!mix && act.id === 'film') goals.push({ type: 'collect', color: rr.int(colors), n: 12 + level });
+  if (!mix && act.id !== 'film' && step % 2 === 1) goals.push({ type: 'collect', color: rr.int(colors), n: 8 + level });
+  const s2 = 2200 + 80 * Math.min(level, 20);
+  // Goals count what actually landed on the board (holes can swallow a spot).
+  const probe = rules.createGame({ seed, width, height, colors, moves, layout: layout ? LAYOUTS[layout] : null, crates: safes.map(({ x, y, hp }) => ({ x, y, hp })), cages, brooches });
+  const cageN = probe.cells.filter((q) => q.cage).length;
+  const broochN = probe.cells.filter((q) => q.j && q.j.d).length;
+  for (let i = goals.length - 1; i >= 0; i--) {
+    if (goals[i].type === 'cage') goals[i].n = cageN;
+    if (goals[i].type === 'bring') goals[i].n = broochN;
+    if (goals[i].n === 0) goals.splice(i, 1);
+  }
+  if (!goals.length) goals.push({ type: 'collect', color: rr.int(colors), n: 12 });
+  return makeContent({
+    id: 'j' + n,
+    kind: 'journey',
+    mode: 'journey',
+    name: 'Stage ' + n + ' — ' + act.name,
+    desc: act.desc,
+    seed,
+    width,
+    height,
+    colors,
+    moves,
+    goals,
+    layout: layout ? LAYOUTS[layout] : null,
+    crates: safes.map(({ x, y, hp }) => ({ x, y, hp })),
+    safes: safes.map(({ x, y, c }) => ({ x, y, c })),
+    cages,
+    brooches,
+    film,
+    mechanics: ['swap', 'specials', act.id],
+    par: { moves, score: s2 },
+    stars: { s2, s3: s2 + 2400 },
+    assists: { undo: false, hints: true },
+    ranked: false,
+    themeId: THEMES_BY_STAGE[(n - 1) % 40],
+    stage: n,
+    mastery: step === 4,
+  });
+}
+
+/* ------------------------------------------------------------------ *
+ *  Gem hall — fittings earned by clearing Journey stages
+ * ------------------------------------------------------------------ */
+export const HALL_FITTINGS = ['Oak bench', 'Brass lamp', 'Glass case', 'Velvet rug', 'Loupe stand', 'Wall clock', 'Chandelier', 'Golden crest'];
+export const STAGES_PER_FITTING = 5;
+export function fittingsEarned(clears) {
+  return Math.min(HALL_FITTINGS.length, Math.floor(Math.max(0, clears) / STAGES_PER_FITTING));
+}
 
 /* ------------------------------------------------------------------ *
  *  Daily — one shared seed and ruleset per UTC day (immutable)
@@ -806,6 +946,84 @@ const CHALLENGE_DEFS = [
     height: 8,
   },
   {
+    id: 'ch-glaze-first',
+    name: 'First Glaze',
+    desc: 'Match on glazed tiles or hit them with specials. Glaze spreads by one tile after a move that clears none.',
+    colors: 5,
+    moves: 12,
+    goals: [],
+    glaze: [{ x: 0, y: 0 }],
+    layout: [
+      '01034012',
+      '10340123',
+      '23401234',
+      '34012340',
+      '40123401',
+      '01234012',
+      '12344123',
+      '23442434',
+    ],
+    width: 8,
+    height: 8,
+  },
+  {
+    id: 'ch-glaze-splits',
+    name: 'Glaze on Both Benches',
+    desc: 'Glaze spreads across shared edges. Holes, crates and ice stop it.',
+    colors: 5,
+    moves: 20,
+    goals: [],
+    glaze: [{ x: 2, y: 1 }, { x: 5, y: 6 }],
+    layout: [
+      '...##...',
+      '........',
+      '........',
+      '...##...',
+      '...##...',
+      '........',
+      '........',
+      '...##...',
+    ],
+    width: 8,
+    height: 8,
+  },
+  {
+    id: 'ch-glaze-kiln',
+    name: 'Kiln Spill',
+    desc: 'Clear the glaze and break open the crates around the kiln.',
+    colors: 5,
+    moves: 24,
+    goals: [{ type: 'crates', n: 4 }],
+    authoredCrates: [{ x: 3, y: 2, hp: 1 }, { x: 2, y: 3, hp: 1 }, { x: 5, y: 4, hp: 1 }, { x: 4, y: 5, hp: 1 }],
+    glaze: [{ x: 2, y: 2 }, { x: 5, y: 2 }, { x: 2, y: 5 }, { x: 5, y: 5 }],
+    layout: [
+      '#......#',
+      '........',
+      '........',
+      '...##...',
+      '...##...',
+      '........',
+      '........',
+      '#......#',
+    ],
+    width: 8,
+    height: 8,
+  },
+  {
+    id: 'ch-cloth-under',
+    name: 'Cloth Under the Jewels',
+    desc: 'Lift every cloth layer. A match on a marked square peels one layer; gold cloth takes two.',
+    colors: 5,
+    moves: 18,
+    goals: [],
+    cloth: [
+      { x: 2, y: 5, layers: 1 }, { x: 3, y: 5, layers: 1 }, { x: 4, y: 5, layers: 1 }, { x: 5, y: 5, layers: 1 },
+      { x: 3, y: 6, layers: 2 }, { x: 4, y: 6, layers: 2 },
+    ],
+    width: 8,
+    height: 8,
+  },
+  {
     id: 'ch-eight-moves',
     name: 'Eight Moves',
     desc: 'Twelve emeralds in only eight swaps.',
@@ -887,16 +1105,18 @@ const CHALLENGE_DEFS = [
 ];
 
 export const CHALLENGES = CHALLENGE_DEFS.map((d) => {
-  const layout = d.layout ? LAYOUTS[d.layout] : null;
+  const layout = Array.isArray(d.layout) ? d.layout : d.layout ? LAYOUTS[d.layout] : null;
   const crates = d.crates
     ? spreadCells(d.id + '-crates', d.crates, d.width, d.height, layout).map((p) => ({ ...p, hp: d.crateHp || 1 }))
-    : [];
+    : d.authoredCrates || [];
   const ice = d.ice ? spreadCells(d.id + '-ice', d.ice, d.width, d.height, layout, keySet(crates)).map((p) => ({ ...p, level: 1 })) : [];
   const goals = d.goals.map((g) => ({ ...g }));
   for (const g of goals) {
     if (g.type === 'crates' && g.n > crates.length) g.n = crates.length;
     if (g.type === 'ice' && g.n > ice.length) g.n = ice.length;
   }
+  if (d.glaze) goals.unshift({ type: 'glaze', n: d.glaze.length });
+  if (d.cloth) goals.unshift({ type: 'cloth', n: d.cloth.reduce((n, p) => n + p.layers, 0) });
   return makeContent({
     id: d.id,
     kind: 'challenge',
@@ -912,10 +1132,12 @@ export const CHALLENGES = CHALLENGE_DEFS.map((d) => {
     layout,
     crates,
     ice,
-    mechanics: ['swap', 'specials'],
+    glaze: d.glaze,
+    cloth: d.cloth,
+    mechanics: ['swap', 'specials', ...(d.glaze ? ['glaze'] : []), ...(d.cloth ? ['cloth'] : [])],
     stars: null,
     assists: { undo: false, hints: d.hints !== false },
-    ranked: true,
+    ranked: !d.glaze && !d.cloth,
     timeLimitSec: d.timeLimitSec || null,
     themeId: 'royal-velvet',
   });
@@ -972,6 +1194,13 @@ function goalDebt(state) {
     if (g.done) continue;
     debt += g.type === 'score' ? g.left / 50 : g.left;
   }
+  // Progress toward the newer goals: brooches still falling, safes still closed.
+  if (state.goals.some((g) => g.type === 'bring' && !g.done)) {
+    for (let i = 0; i < state.cells.length; i++) {
+      if (state.cells[i].j && state.cells[i].j.d) debt += (state.height - 1 - Math.floor(i / state.width)) * 0.3;
+    }
+  }
+  for (const cell of state.cells) if (cell.spill !== undefined && cell.crate > 0) debt += cell.crate * 0.3;
   return debt;
 }
 
@@ -987,8 +1216,15 @@ function chooseBotMove(state, goalWeight) {
     const scoreBefore = state.score;
     const res = rules.applyCommand(probe, { id: 'bot-probe', type: 'swap', ax: act.ax, ay: act.ay, bx: act.bx, by: act.by });
     if (!res.accepted) continue;
+    // Clearing the cell under a brooch lets it fall: worth steering toward.
+    let under = 0;
+    if (goalWeight && state.goals.some((g) => g.type === 'bring' && !g.done)) {
+      const below = new Set();
+      state.cells.forEach((q, i) => { if (q.j && q.j.d) below.add(i + state.width); });
+      for (const e of res.events) if (e.t === 'remove' && below.has(e.idx)) under += 600;
+    }
     const key = [
-      Math.round((debtBefore - goalDebt(probe)) * 1000 * goalWeight) + (probe.score - scoreBefore),
+      Math.round((debtBefore - goalDebt(probe)) * 1000 * goalWeight) + (probe.score - scoreBefore) + under,
       -act.ay,
       -act.ax,
       -act.by,
@@ -1062,9 +1298,17 @@ export function validateContent(c, { botGame = true } = {}) {
   // Goal sanity: enough blockers on the board to satisfy blocker goals.
   const cratesTotal = state.cells.reduce((n, cell) => n + (cell.crate > 0 ? 1 : 0), 0);
   const iceTotal = state.cells.reduce((n, cell) => n + (cell.ice > 0 ? 1 : 0), 0);
+  const glazeTotal = state.cells.filter((cell) => cell.glaze).length;
+  const clothTotal = state.cells.reduce((n, cell) => n + (cell.cloth || 0), 0);
+  const cageTotal = state.cells.filter((cell) => cell.cage).length;
+  const broochTotal = state.cells.filter((cell) => cell.j && cell.j.d).length;
   for (const g of c.goals) {
+    if (g.type === 'cage' && g.n > cageTotal) issues.push('cage goal exceeds placed cages (' + g.n + ' > ' + cageTotal + ')');
+    if (g.type === 'bring' && g.n > broochTotal) issues.push('bring goal exceeds placed brooches (' + g.n + ' > ' + broochTotal + ')');
     if (g.type === 'crates' && g.n > cratesTotal) issues.push('crates goal exceeds placed crates (' + g.n + ' > ' + cratesTotal + ')');
     if (g.type === 'ice' && g.n > iceTotal) issues.push('ice goal exceeds placed ice (' + g.n + ' > ' + iceTotal + ')');
+    if (g.type === 'glaze' && g.n !== glazeTotal) issues.push('glaze goal must match the number of coated tiles');
+    if (g.type === 'cloth' && g.n !== clothTotal) issues.push('cloth goal must match the placed cloth layers (' + g.n + ' != ' + clothTotal + ')');
   }
 
   let bot = null;
@@ -1095,6 +1339,7 @@ export function validateAllContent() {
   const all = [
     ...LESSONS,
     ...JOURNEY,
+    ...Array.from({ length: 30 }, (_, i) => journeyContent(41 + i)),
     ...CHALLENGES,
     dailyContent('2026-01-01'),
     dailyContent('2026-06-15'),

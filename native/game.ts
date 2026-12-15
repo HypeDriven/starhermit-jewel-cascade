@@ -15,9 +15,9 @@ import * as RngJs from "../js/engine/rng.js";
 import * as SessionJs from "../js/session.js";
 import * as StorageJs from "../js/storage.js";
 
-export interface Jewel { c: number; s: number }
-export interface Cell { play: boolean; j: Jewel | null; ice: number; crate: number }
-export interface Goal { type: "collect" | "ice" | "crates" | "score"; color?: number; n: number; left: number; done: boolean }
+export interface Jewel { c: number; s: number; d?: 1; f?: 1 }
+export interface Cell { play: boolean; j: Jewel | null; ice: number; crate: number; glaze?: true; cloth?: number; cage?: true; spill?: number }
+export interface Goal { type: "collect" | "ice" | "crates" | "glaze" | "cloth" | "cage" | "bring" | "score"; color?: number; n: number; left: number; done: boolean }
 export interface Components { match: number; cascade: number; special: number; blocker: number; goal: number; leftover: number }
 export interface State {
   width: number; height: number; cells: Cell[]; score: number; components: Components;
@@ -28,7 +28,7 @@ export interface State {
 export interface RulesEvent {
   t: string; a?: number; b?: number; idx?: number; c?: number; s?: number; cascade?: number;
   groups?: { cells: number[] }[]; hits?: number[]; ice?: number; from?: number; to?: number; materialize?: boolean;
-  cells?: number[]; reason?: string; done?: boolean;
+  cells?: number[]; reason?: string; done?: boolean; cloth?: number;
 }
 export interface Move { ax: number; ay: number; bx: number; by: number }
 export interface LessonStep {
@@ -133,6 +133,7 @@ interface RulesApi {
 }
 interface ContentApi {
   LESSONS: Content[]; JOURNEY: Content[]; CHALLENGES: Content[];
+  journeyContent(n: number): Content; HALL_FITTINGS: string[]; STAGES_PER_FITTING: number; fittingsEarned(clears: number): number;
   PRACTICE_DIFFICULTIES: { id: string; name: string; desc: string }[];
   dayKeyFor(ms: number): string;
   dailyContent(dayKey: string): Content;

@@ -236,7 +236,7 @@ function audio(): void { /* chips sound through their target screens */ }
 // ------------------------------------------------------------------ mode select
 const MODES: [ModeId, string, string, boolean][] = [
   ["learn", N("Learn"), N("Short hands-on lessons — one rule at a time."), false],
-  ["journey", N("Journey"), N("40 authored stages with growing mechanics."), false],
+  ["journey", N("Journey"), N("40 authored stages, then new boards that never run out."), false],
   ["daily", N("Daily"), N("One shared seed per UTC day. Same board for everyone."), true],
   ["practice", N("Practice"), N("Your difficulty, your seed, undo allowed. Unrated."), false],
   ["challenge", N("Challenge"), N("Tight move limits, timers and altered layouts."), true],
@@ -274,16 +274,23 @@ function journeyScreen(L: Layout, top: number): void {
     heading("h2", T("Journey"), w, "journey-h");
     const unlocked = progress.journeyUnlocked || 1;
     let totalStars = 0;
-    for (const c of Content.JOURNEY) totalStars += (progress.journeyStars || {})[c.id] || 0;
+    for (const n of Object.values(progress.journeyStars || {})) totalStars += n;
     const done = Object.keys(progress.journeyStars || {}).length;
-    para(T("{done} of {total} stages complete · {stars}★ earned · mastery stages marked ◆", { done, total: Content.JOURNEY.length, stars: totalStars }), w, "dim", "journey-progress");
+    const authored = Content.JOURNEY.length;
+    const count = unlocked > authored ? unlocked + 4 : authored;
+    para(T("{done} of {total} stages complete · {stars}★ earned · mastery stages marked ◆", { done, total: Math.max(done, authored), stars: totalStars }), w, "dim", "journey-progress");
+    const fits = Content.fittingsEarned(done);
+    heading("h3", T("Gem hall"), w, "hall-h");
+    pills("hall-fittings", Content.HALL_FITTINGS.map((f, k) => (k < fits ? "◆ " + T(f) : "◇ " + T("Locked"))), w);
+    if (fits < Content.HALL_FITTINGS.length) para(T("{n} more stages to the next fitting.", { n: Content.STAGES_PER_FITTING - (done % Content.STAGES_PER_FITTING) }), w, "dim", "hall-next");
     const gap = 8;
     const cols = Math.max(4, Math.floor((w + gap) / (74 + gap)));
     const cw = (w - gap * (cols - 1)) / cols;
     ui.column("journey-grid", () => {
-      for (let i = 0; i < Content.JOURNEY.length; i += cols) {
+      const stageList = Array.from({ length: count }, (_, k) => (k < authored ? Content.JOURNEY[k]! : { id: "j" + (k + 1), mastery: (k + 1 - authored) % 5 === 0 }));
+      for (let i = 0; i < count; i += cols) {
         ui.row(`jr-${i}`, () => {
-          Content.JOURNEY.slice(i, i + cols).forEach((c, k) => {
+          stageList.slice(i, i + cols).forEach((c, k) => {
             const n = i + k + 1;
             const got = (progress.journeyStars || {})[c.id] || 0;
             const label = T("Stage {n}", { n }) + (c.mastery ? " " + T("(mastery)") : "") + (got ? ", " + T("{n} stars", { n: got }) : "") + (n > unlocked ? ", " + T("locked") : "");
@@ -394,6 +401,10 @@ function swatch(id: string, g: { type: string; color?: number }): void {
   let bg = "#6b5136", fg = "#ffe9c4", glyph = "▣";
   if (g.type === "collect") { bg = pal[g.color ?? 0] ?? "#ffffff"; fg = g.color === 5 ? "#f4ecdf" : g.color === 6 ? "#2a2440" : "#14101f"; glyph = "RATESMO"[g.color ?? 0] ?? "?"; }
   else if (g.type === "ice") { bg = "#9fd8ef"; fg = "#14303c"; glyph = "❄"; }
+  else if (g.type === "glaze") { bg = "#e58ae8"; fg = "#33143d"; glyph = "◉"; }
+  else if (g.type === "cloth") { bg = "#4f8fd6"; fg = "#0d2340"; glyph = "▦"; }
+  else if (g.type === "cage") { bg = "#8b8b9c"; fg = "#14101f"; glyph = "▥"; }
+  else if (g.type === "bring") { bg = "#ffd25a"; fg = "#3a2700"; glyph = "◆"; }
   else if (g.type === "score") { return; }
   ui.style(__l10nStyle({ background: bg, radius: 7, width: 24, height: 24, border: { width: 1, color: "#00000059" }, padding: 0, text: { color: fg, size: 12.8, weight: "800", align: "center" } })).id(id).label(glyph);
 }
@@ -482,6 +493,7 @@ function gameScreen(L: Layout): void {
     if (L.shortLand) x0 = Math.max(x0, st.width / sc + 16);
     else y0 = st.height / sc + 16;
   }
+  lastHeight.set("round-status-bottom", y0);
   let trayH = 0;
   if (inRound && L.portrait) trayH = thumbTray(L);
   y1 -= trayH;
@@ -611,13 +623,24 @@ function mirrorGrid(w: number): void {
           if (!cell.play) { ui.widget("", { role: "none", size: { width: size, height: size } }); continue; }
           let glyph = "", bg = INK_BG, fg = "#f4ecdf";
           let border: ui.Style["border"] = { width: 1, color: "#00000066" };
-          if (cell.crate > 0) { glyph = "▣"; bg = "#6b5136"; fg = "#ffe9c4"; if (cell.crate >= 2) border = { width: 4, color: "#3c2a18" }; }
+          if (cell.crate > 0) { glyph = cell.spill !== undefined ? "▣" + (GLYPHS[cell.spill] ?? "") : "▣"; bg = "#6b5136"; fg = "#ffe9c4"; if (cell.crate >= 2) border = { width: 4, color: "#3c2a18" }; }
+          else if (cell.j && cell.j.d) { glyph = "◆"; bg = "#ffd25a"; fg = "#3a2700"; border = { width: 3, color: "#7a5200" }; }
           else if (cell.j) {
             glyph = (GLYPHS[cell.j.c] ?? "?") + (SPECIAL_GLYPHS[cell.j.s] ?? "");
             bg = pal[cell.j.c] ?? "#ffffff";
             fg = cell.j.c === 5 ? "#f4ecdf" : cell.j.c === 6 ? "#2a2440" : "#14101f";
             if (cell.j.s) border = { width: 3, color: "#fff2cf" };
             if (cell.ice > 0) border = { width: cell.ice > 1 ? 5 : 3, color: "#bfe3f2" };
+            if (cell.cage) { glyph += "▥"; border = { width: 4, color: "#2b2b36" }; }
+            if (cell.j.f) glyph += "●";
+            if (cell.glaze) {
+              glyph += "·";
+              border = { width: 3, color: "#e58ae8" };
+            }
+          }
+          if (cell.cloth) {
+            glyph += cell.cloth > 1 ? "▦" : "▤";
+            if (!cell.glaze && !(cell.j && cell.j.s) && !(cell.ice > 0)) border = { width: cell.cloth > 1 ? 5 : 3, color: "#4f8fd6" };
           }
           const label = cellLabel(i);
           const fontSize = Math.max(9.6, Math.min(16, size * 0.4));
@@ -677,8 +700,8 @@ const COSMETIC_NAMES: Record<string, string> = {
   "royal-velvet": N("Royal Velvet"), none: N("None"), spark: N("Sparks"), comet: N("Comet embers"), standard: N("Standard"), brass: N("Brass"),
   filigree: N("Filigree"), apprentice: N("Apprentice"), "cascade-master": N("Cascade Master"),
 };
-const COSMETIC_TYPES: Record<string, string> = { theme: N("theme"), trail: N("trail"), frame: N("frame"), title: N("title") };
-function cosmeticName(id: string): string { return COSMETIC_NAMES[id] ? T(COSMETIC_NAMES[id]!) : id; }
+const COSMETIC_TYPES: Record<string, string> = { fitting: N("fitting"), theme: N("theme"), trail: N("trail"), frame: N("frame"), title: N("title") };
+function cosmeticName(id: string): string { return COSMETIC_NAMES[id] ? T(COSMETIC_NAMES[id]!) : Content.HALL_FITTINGS.includes(id) ? T(id) : id; }
 function pills(id: string, list: string[], w: number): void {
   ui.row(id, () => list.forEach((t, k) => {
     if (textWidth(t, "ach-pill") > w) ui.style(__l10nStyle("ach-pill")).id(`${id}-${k}`).paragraph(t, w - 28);
@@ -853,6 +876,12 @@ function helpScreen(L: Layout, top: number): void {
       [T("Prisms (5 in a line)"), T("Five in a line cut a prism. Swap it with a jewel to shatter every jewel of that color; swap it with another special for a bigger effect.")],
       [T("Ice"), T("Frozen jewels cannot move but still match. Matching through ice cracks it; deep ice takes two hits.")],
       [T("Crates"), T("Crates hold no jewel and never move. Matches next to a crate dent it; banded crates take two hits.")],
+      [T("Cages"), T("A caged jewel cannot move or match. A match beside it, or a blast through it, opens the cage.")],
+      [T("Safes"), T("A safe is a crate with a colored cap. When the last hit lands it spills a jewel of that color.")],
+      [T("Brooches"), T("A brooch never matches and is never cleared. Clear the jewels beneath it so it falls; it is delivered on the bottom row.")],
+      [T("Film strips"), T("Clearing three marked jewels fills a film strip and drops a free ray or prism onto the board.")],
+      [T("Clear all glaze"), T("Match on glazed tiles or hit them with specials. Glaze spreads by one tile after a move that clears none.")],
+      [T("Clear all cloth"), T("Cloth lies under the jewels on marked squares. A match or blast that removes the jewel on a cloth square lifts one layer; the cloth stays put while jewels fall over it.")],
       [T("Controls"), T("{hint} hint · {undo} undo (practice) · {skip} skip animation · {camera} camera · {mute} mute · {pause} pause. Gamepad: {a} select, {b} cancel, {x} hint, {y} undo, {start} pause. Rebind everything in the StarHermit Options.",
         { hint: kbd("hint"), undo: kbd("undo"), skip: kbd("skip"), camera: kbd("camera"), mute: kbd("mute"), pause: kbd("pause"),
           a: padLabel("confirm"), b: padLabel("cancel"), x: padLabel("hint"), y: padLabel("undo"), start: padLabel("pause") })],
@@ -1000,8 +1029,13 @@ function toasts(L: Layout): void {
   const left = !!settings.display.leftHanded;
   const w = Math.min(352, L.lw - 32);
   const trayH = app.screen === "game" && L.portrait && !app.replay ? (lastHeight.get("tray-h") ?? 64) : 0;
-  ui.place("toasts", { anchor: left ? "bottom-start" : "bottom-end", x: 16, y: 16 + trayH }, () => {
-    ui.column("toast-col", () => list.forEach((t, i) => {
+  const textBoardOpen = app.screen === "game" && app.mirror;
+  const anchor = textBoardOpen ? (left ? "top-start" : "top-end") : (left ? "bottom-start" : "bottom-end");
+  const notices = textBoardOpen ? list.slice(-1) : list;
+  const offset = textBoardOpen ? (lastHeight.get("round-status-bottom") ?? 48) + 8 : 16 + trayH;
+  // The text board opens from the bottom, where notices would cover its cells.
+  ui.place("toasts", { anchor, x: 16, y: offset }, () => {
+    ui.column("toast-col", () => notices.forEach((t, i) => {
       ui.column(`toast-${i}`, () => para(t.text, w - 32, t.tcls, `toast-${i}-t`), { style: t.cls });
     }), { spacing: 8, align: left ? "start" : "end" });
   });

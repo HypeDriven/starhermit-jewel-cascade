@@ -29,6 +29,8 @@ export function usedKeys() {
     for (const s of l.steps || []) keys.add(s.text);
   }
   for (const s of content.JOURNEY) { keys.add(/^Stage \d+ — (.+)$/.exec(s.name)[1]); keys.add(s.desc); }
+  for (let n = 41; n <= 65; n += 1) { const s = content.journeyContent(n); keys.add(/^Stage \d+ — (.+)$/.exec(s.name)[1]); keys.add(s.desc); }
+  for (const f of content.HALL_FITTINGS) keys.add(f);
   keys.add(content.dailyContent('2026-01-01').desc);
   for (const d of content.PRACTICE_DIFFICULTIES) { keys.add(d.name); keys.add(d.desc); }
   for (const c of content.CHALLENGES) { keys.add(c.name); keys.add(c.desc); }

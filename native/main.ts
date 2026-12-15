@@ -121,6 +121,10 @@ export function goalText(g: { type: string; color?: number; n: number }): string
   if (g.type === "collect") return T("Collect {n} {color}", { n: g.n, color: T(COLOR_NAMES[g.color ?? 0]!) });
   if (g.type === "ice") return T("Break {n} ice", { n: g.n });
   if (g.type === "crates") return T("Break {n} crates", { n: g.n });
+  if (g.type === "glaze") return T("Clear all glaze");
+  if (g.type === "cloth") return T("Clear all cloth");
+  if (g.type === "cage") return T("Free {n} caged jewels", { n: g.n });
+  if (g.type === "bring") return T("Bring down {n} brooches", { n: g.n });
   if (g.type === "score") return T("Score {n}", { n: fmtInt(g.n) });
   return g.type;
 }
@@ -250,12 +254,12 @@ export function openSetup(mode: ModeId): void {
 }
 export function openJourney(): void {
   if (session.status === "title") session.transition("mode-select", "journey");
-  show("journey", `stage-${Math.min(progress.journeyUnlocked || 1, Content.JOURNEY.length)}`);
+  show("journey", `stage-${progress.journeyUnlocked || 1}`);
 }
 export function pickJourney(i: number): void {
   audio.cue("click");
   app.setupMode = "journey";
-  app.setupChoice = Content.JOURNEY[i]!;
+  app.setupChoice = Content.journeyContent(i + 1);
   show("setup", "setup-start");
 }
 export function pickContent(c: Round): void { audio.cue("click"); app.setupChoice = c; }
@@ -601,7 +605,7 @@ export function leaderboardLine(): string | null {
   return r.rank ? account("leaderboardRank", { rank: r.rank }) : account("leaderboardPosted");
 }
 export function nextLabel(r: Results): string {
-  if (r.mode === "journey" && r.won && r.contentId !== "j40") return T("Next stage");
+  if (r.mode === "journey" && r.won) return T("Next stage");
   if (r.mode === "learn") return T("Next lesson");
   return T("Play again");
 }
@@ -619,8 +623,8 @@ export function resultsNext(): void {
   app.overlay = null;
   if (!r || !session.content) { session.transition("mode-select", "next"); render.clear(); show("modes", "mode-learn"); return; }
   if (r.mode === "journey") {
-    const next = Content.JOURNEY[Math.min((session.content.stage || 1) + 1, Content.JOURNEY.length) - 1];
-    if (r.won && next && r.contentId !== "j40") { session.transition("progression", "next-stage"); session.startRound(next); return; }
+    const next = Content.journeyContent((session.content.stage || 1) + 1);
+    if (r.won && next) { session.transition("progression", "next-stage"); session.startRound(next); return; }
     session.transition("progression", "journey-next");
     session.transition("mode-select", "journey-next");
     render.clear();
@@ -812,12 +816,14 @@ export function cellLabel(i: number): string {
   const cell = s.cells[i]!;
   const x = i % s.width, y = Math.floor(i / s.width);
   const SPECIAL_LABELS = ["", N("horizontal ray"), N("vertical ray"), N("bloom"), N("prism")];
+  const crateWord = cell.spill !== undefined ? "safe" : "crate";
   const what = cell.crate > 0
-    ? (cell.crate > 1 ? T("crate, {n} hits left", { n: cell.crate }) : T("crate, 1 hit left"))
+    ? (crateWord === "safe" ? (cell.crate > 1 ? T("safe, {n} hits left", { n: cell.crate }) : T("safe, 1 hit left")) : cell.crate > 1 ? T("crate, {n} hits left", { n: cell.crate }) : T("crate, 1 hit left"))
+    : cell.j?.d ? T("brooch")
     : cell.j
-      ? T(COLOR_NAMES[cell.j.c]!) + (cell.j.s ? " " + T(SPECIAL_LABELS[cell.j.s]!) : "") + (cell.ice > 0 ? ", " + (cell.ice > 1 ? T("frozen deeply") : T("frozen")) : "")
+      ? T(COLOR_NAMES[cell.j.c]!) + (cell.cage ? ", " + T("caged") : "") + (cell.j.f ? ", " + T("film mark") : "") + (cell.j.s ? " " + T(SPECIAL_LABELS[cell.j.s]!) : "") + (cell.ice > 0 ? ", " + (cell.ice > 1 ? T("frozen deeply") : T("frozen")) : "")
       : T("empty");
-  return T("row {r} column {c}: {what}", { r: y + 1, c: x + 1, what }) + (i === app.mirrorSel ? ", " + T("selected") : "");
+  return T("row {r} column {c}: {what}", { r: y + 1, c: x + 1, what }) + (cell.glaze ? ", " + T("glazed") : "") + (cell.cloth ? ", " + T("cloth layers: {n}", { n: cell.cloth }) : "") + (i === app.mirrorSel ? ", " + T("selected") : "");
 }
 
 // Board presses: queued and decided after the frame's UI is built (the playfield's rectangle is this
