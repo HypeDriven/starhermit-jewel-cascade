@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-08-17T16:43:03.089538+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T15:03:08.170267+00:00",
+    "coverArtUpdatedAt": "2026-12-18T17:00:30.009149+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T15:03:08.147189+00:00",
+      "deployedAt": "2026-12-18T17:00:29.993852+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.71.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "Swap adjacent jewels, create powerful matches, and fulfill gem orders before your moves run out.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T15:03:08.394Z",
-  "sourceCommit": "6da4d2b6eba9258c223589bbe1e049767c9b4341",
-  "bytesReceived": 4116086,
-  "archiveSha256": "2dce7a0bf2ad1206a88fa7b5d9c9dd6b86726ea2fe51a5042a6da4981196a19b",
+  "publishedAt": "2026-12-18T17:00:30.127Z",
+  "sourceCommit": "b01353016c59f92c6723419f12d8d1457fe3bb17",
+  "bytesReceived": 4116047,
+  "archiveSha256": "156200670da983dcb71f9b8fd69be7bd536e33311aaa2facfbafa0fbd4ac3462",
   "indexSha256": "18ac3b3dd4343a4a1f16fe027643273a94153182c1b972364f2f4bfba27308fe",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 4116086,
+    "bytesReceived": 4116047,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.71.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   },
   "liveVerification": {
