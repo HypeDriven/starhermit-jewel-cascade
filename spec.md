@@ -16,7 +16,7 @@ order before the moves run out, and forge rays, blooms and prisms out of the run
 | Players | 1, with asynchronous ranked comparison |
 | Session | 90 s – 4 min per round; a Journey act is ~20 min |
 | Platforms | The StarHermit client (native) and browsers (the engine's web runtime); desktop and phones, portrait and landscape |
-| Engine | StarHermit engine script game, pinned to engine **1.71.0** (host API 1.70, `engine.minor=70`) |
+| Engine | StarHermit engine script game, pinned to engine **1.72.0** (host API 1.71, `engine.minor=71`) |
 | Rendering | `starhermit:scene` tabletop scene, `starhermit:ui` menus and HUD, with a complete text board as an equal play path |
 | Entry point | `native/main.ts` (`engine.entry`); browsers open the loader `index.html` (`launch`) |
 
@@ -668,9 +668,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.71.0
+## Engine 1.72.0
 
-Browser play uses the StarHermit 1.71.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.72.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -688,4 +688,4 @@ The key light uses contact-hardening shadows (`shadow.penumbra`, angle 12°). Th
 
 Open selects use the engine's type-ahead. The journey stays a stage grid, not a search list. There is no right-click command menu, and the game loads no glTF models.
 
-Memory limits stay unset. At minor 70 the runtime derives the gpu, mesh, image, heap and instance budgets from the device and the graphics level in play. A player's level above what the device supports does not raise those budgets. The board is a few dozen instances, under the standing ceiling, so `engine.limits.instances` and the larger 1.61 ceilings are not raised. Texture fitting stays on: file images drop top mip levels to the level's cap. Procedural workshop textures are canvas textures, which the engine does not fit, and they are already sized to the level (at most 1024). `levelSettings()` and `budgets()` are settled before the module runs.
+Memory limits stay unset. At minor 71 the runtime derives the gpu, mesh, image, heap and instance budgets from the device and the graphics level in play. A player's level above what the device supports does not raise those budgets. The board is a few dozen instances, under the standing ceiling, so `engine.limits.instances` and the larger 1.61 ceilings are not raised. Texture fitting stays on: file images drop top mip levels to the level's cap. Procedural workshop textures are canvas textures, which the engine does not fit, and they are already sized to the level (at most 1024). `levelSettings()` and `budgets()` are settled before the module runs.
